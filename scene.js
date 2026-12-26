@@ -1,0 +1,376 @@
+// scene.js — Three.js sahne çekirdeği: renderer, gökyüzü, ışık/gölge, sis, prosedürel dokular, dünya inşası.
+import * as THREE from 'three';
+import { buildBuildingIndex, ROAD_WIDTH } from './map.js';
+
+export class SceneError extends Error { constructor(msg, cause) { super(msg); this.name = 'SceneError'; this.cause = cause; } }
+
+/* ------------------------------------------------------------------ */
+/*  Rastgele (tekrarlanabilir) ve doku yardımcıları                    */
+/* ------------------------------------------------------------------ */
+function rng(seed) { let s = (seed >>> 0) || 1; return () => (s = (s * 1664525 + 1013904223) >>> 0) / 4294967296; }
+
+function canvasTex(w, h, draw, { srgb = true, aniso = 4, repeat = true } = {}) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  draw(c.getContext('2d'), w, h);
+  const t = new THREE.CanvasTexture(c);
+  if (repeat) t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = aniso; t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter;
+  return t;
+}
+function speckle(ctx, w, h, n, lo, hi, size = 1.4, r = rng(5)) {
+  for (let i = 0; i < n; i++) { const v = lo + ((hi - lo) * r()) | 0; ctx.fillStyle = `rgba(${v},${v},${v},${0.25 + r() * 0.35})`; ctx.fillRect(r() * w, r() * h, size * (0.5 + r()), size * (0.5 + r())); }
+}
+
+function makeTextures(aniso) {
+  const T = {}, r = rng(11);
+  const asphaltBase = (ctx, w, h) => {
+    ctx.fillStyle = '#41454c'; ctx.fillRect(0, 0, w, h);
+    for (let i = 0; i < 90; i++) { ctx.fillStyle = `rgba(${50 + r() * 30 | 0},${52 + r() * 30 | 0},${58 + r() * 30 | 0},.18)`; ctx.beginPath(); ctx.arc(r() * w, r() * h, 6 + r() * 26, 0, 6.3); ctx.fill(); }
+    speckle(ctx, w, h, 5200, 20, 190, 1.6, r);
+    ctx.strokeStyle = 'rgba(15,15,18,.35)'; ctx.lineWidth = 1;
+    for (let i = 0; i < 5; i++) { ctx.beginPath(); let x = r() * w, y = r() * h; ctx.moveTo(x, y); for (let k = 0; k < 6; k++) { x += (r() - .5) * 40; y += (r() - .3) * 40; ctx.lineTo(x, y); } ctx.stroke(); }
+  };
+  T.asphalt = canvasTex(256, 256, asphaltBase, { aniso });
+  // u: yol genişliği boyunca (0..1), v: yol boyunca (12 m'lik tekrar)
+  T.asphaltMarked = canvasTex(256, 512, (ctx, w, h) => {
+    asphaltBase(ctx, w, h * 1); ctx.fillStyle = '#41454c';
+    ctx.fillStyle = '#e8e2c0'; for (let y = 0; y < h; y += h / 4) ctx.fillRect(w / 2 - 3, y, 6, h / 8);       // orta kesikli çizgi (3 m / 3 m)
+    ctx.fillStyle = 'rgba(235,235,235,.9)'; ctx.fillRect(w * 0.045, 0, 5, h); ctx.fillRect(w * 0.955 - 5, 0, 5, h); // kenar çizgileri
+    speckle(ctx, w, h, 1800, 60, 200, 1.2, r);
+  }, { aniso });
+  T.sidewalk = canvasTex(256, 256, (ctx, w, h) => {
+    ctx.fillStyle = '#b8b5ad'; ctx.fillRect(0, 0, w, h);
+    for (let y = 0; y < 4; y++)for (let x = 0; x < 4; x++) { const v = 170 + r() * 28 | 0; ctx.fillStyle = `rgb(${v},${v - 3},${v - 9})`; ctx.fillRect(x * 64 + 2, y * 64 + 2, 60, 60); }
+    speckle(ctx, w, h, 2600, 90, 220, 1.3, r);
+  }, { aniso });
+  T.ground = canvasTex(512, 512, (ctx, w, h) => {
+    ctx.fillStyle = '#7e8f62'; ctx.fillRect(0, 0, w, h);
+    for (let i = 0; i < 260; i++) { const g = 100 + r() * 60 | 0; ctx.fillStyle = `rgba(${g - 20},${g + 10},${g - 40},.16)`; ctx.beginPath(); ctx.arc(r() * w, r() * h, 8 + r() * 34, 0, 6.3); ctx.fill(); }
+    speckle(ctx, w, h, 7000, 70, 170, 1.6, r);
+  }, { aniso });
+  // Cephe: 4 pencereli şerit (14 m × 3.2 m). Boya rengi vertex color ile çarpılır.
+  const bays = 4, lit = [], BW = 128, BH = 128;
+  for (let i = 0; i < bays; i++) lit.push(r() < 0.4);
+  const drawFacade = (ctx, emissive) => {
+    ctx.fillStyle = emissive ? '#000' : '#f1ece2'; ctx.fillRect(0, 0, BW * bays, BH);
+    if (!emissive) { speckle(ctx, BW * bays, BH, 2600, 190, 255, 1.6, r); ctx.fillStyle = 'rgba(0,0,0,.08)'; ctx.fillRect(0, BH - 6, BW * bays, 6); }
+    for (let i = 0; i < bays; i++) {
+      const x = i * BW + 26, y = 20, ww = BW - 52, hh = 78;
+      if (emissive) { if (lit[i]) { const g = ctx.createLinearGradient(0, y, 0, y + hh); g.addColorStop(0, '#ffd890'); g.addColorStop(1, '#ff9d4a'); ctx.fillStyle = g; ctx.fillRect(x + 4, y + 4, ww - 8, hh - 8); } continue; }
+      ctx.fillStyle = '#4b5058'; ctx.fillRect(x - 4, y - 4, ww + 8, hh + 8);                       // kasa
+      const g = ctx.createLinearGradient(x, y, x + ww, y + hh);
+      if (lit[i]) { g.addColorStop(0, '#d9b070'); g.addColorStop(1, '#a8743a'); } else { g.addColorStop(0, '#7e9bb8'); g.addColorStop(0.5, '#4c6683'); g.addColorStop(1, '#2d4058'); }
+      ctx.fillStyle = g; ctx.fillRect(x, y, ww, hh);
+      ctx.fillStyle = 'rgba(255,255,255,.22)'; ctx.beginPath(); ctx.moveTo(x, y + hh * .6); ctx.lineTo(x + ww * .55, y); ctx.lineTo(x + ww * .8, y); ctx.lineTo(x, y + hh * .95); ctx.fill(); // yansıma
+      ctx.fillStyle = '#4b5058'; ctx.fillRect(x + ww / 2 - 1.5, y, 3, hh);                          // orta denizlik
+      if (!lit[i] && r() < 0.35) { ctx.fillStyle = 'rgba(235,225,200,.85)'; ctx.fillRect(x, y, ww * (0.3 + r() * 0.4), hh); } // perde
+      ctx.fillStyle = '#d6d1c6'; ctx.fillRect(x - 7, y + hh + 4, ww + 14, 6);                       // denizlik taşı
+    }
+  };
+  T.facade = canvasTex(BW * bays, BH, (ctx) => drawFacade(ctx, false), { aniso });
+  T.facadeEmissive = canvasTex(BW * bays, BH, (ctx) => drawFacade(ctx, true), { aniso });
+  T.roofTile = canvasTex(256, 256, (ctx, w, h) => {
+    ctx.fillStyle = '#b0553d'; ctx.fillRect(0, 0, w, h);
+    for (let y = 0; y < 16; y++)for (let x = 0; x < 16; x++) { const v = r() * 40 | 0; ctx.fillStyle = `rgb(${160 + v},${70 + v / 2},${48 + v / 3})`; ctx.fillRect(x * 16 + (y % 2) * 8 - 8, y * 16, 15, 14); }
+  }, { aniso });
+  T.roofFlat = canvasTex(256, 256, (ctx, w, h) => {
+    ctx.fillStyle = '#8a8d92'; ctx.fillRect(0, 0, w, h); speckle(ctx, w, h, 4000, 90, 190, 1.8, r);
+    ctx.strokeStyle = 'rgba(40,40,44,.35)'; for (let i = 0; i < 4; i++) { ctx.strokeRect(r() * w * .6, r() * h * .6, 40 + r() * 80, 30 + r() * 60); }
+  }, { aniso });
+  return T;
+}
+
+/* ------------------------------------------------------------------ */
+/*  Gün döngüsü ön ayarları (0 = gündüz, 1 = akşam, 2 = gece)           */
+/* ------------------------------------------------------------------ */
+const C = (h) => new THREE.Color(h);
+export const TOD = [
+  { name: 'gunduz', elev: 52, azim: 40, sun: C(0xfff1d6), sunI: 2.8, hemiSky: C(0xbfd8ff), hemiGnd: C(0x6b6a55), hemiI: 0.95, skyTop: C(0x3a7bd5), skyMid: C(0x8fbbe6), skyBot: C(0xd6e6f2), fog: C(0xd6e6f2), lamps: 0, win: 0, exposure: 1.0 },
+  { name: 'aksam', elev: 7, azim: 70, sun: C(0xff9a55), sunI: 1.7, hemiSky: C(0x7a86b8), hemiGnd: C(0x3a3030), hemiI: 0.6, skyTop: C(0x23325f), skyMid: C(0xd77a5c), skyBot: C(0xf6b27a), fog: C(0xc99a86), lamps: 0.7, win: 0.6, exposure: 1.0 },
+  { name: 'gece', elev: 38, azim: 200, sun: C(0x8fa8ff), sunI: 0.4, hemiSky: C(0x1a2448), hemiGnd: C(0x0a0c14), hemiI: 0.45, skyTop: C(0x04060f), skyMid: C(0x0b1230), skyBot: C(0x1b2748), fog: C(0x0b1230), lamps: 1, win: 1, exposure: 1.15 },
+];
+const lerp = (a, b, t) => a + (b - a) * t;
+function todMix(x) {
+  x = Math.min(2, Math.max(0, x)); const i = Math.min(1, Math.floor(x)), f = x - i, a = TOD[i], b = TOD[i + 1], o = {};
+  for (const k of Object.keys(a)) { if (k === 'name') continue; o[k] = a[k].isColor ? a[k].clone().lerp(b[k], f) : lerp(a[k], b[k], f); }
+  return o;
+}
+const SKY_VS = 'varying vec3 vD;void main(){vD=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);gl_Position.z=gl_Position.w;}';
+const SKY_FS = `varying vec3 vD;uniform vec3 top,mid,bot,sunDir,sunCol;uniform float t;
+float h(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+float n(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y);}
+void main(){vec3 d=normalize(vD);float y=d.y;vec3 c=y>0.?mix(mid,top,pow(clamp(y,0.,1.),.55)):bot;c=mix(bot,c,smoothstep(-.02,.12,y));
+float s=max(dot(d,sunDir),0.);c+=sunCol*(pow(s,600.)*3.+pow(s,24.)*.25);
+if(y>0.02){vec2 p=d.xz/(y+.25)*2.2+vec2(t*.01,0.);float q=n(p)*.55+n(p*2.1)*.3+n(p*4.3)*.15;float cl=smoothstep(.52,.8,q)*smoothstep(.02,.25,y);c=mix(c,mix(vec3(1.),sunCol,.15)*(.55+.45*clamp(sunDir.y+.4,0.,1.)),cl*.85);}
+gl_FragColor=vec4(c,1.);}`;
+
+/* ------------------------------------------------------------------ */
+/*  Geometri tamponu                                                   */
+/* ------------------------------------------------------------------ */
+class GeoBuf {
+  constructor() { this.p = []; this.n = []; this.u = []; this.c = []; this.i = []; this.v = 0; }
+  vert(x, y, z, nx, ny, nz, u, v, r = 1, g = 1, b = 1) { this.p.push(x, y, z); this.n.push(nx, ny, nz); this.u.push(u, v); this.c.push(r, g, b); return this.v++; }
+  /** Sarım yönünü verilen normale göre otomatik düzeltir. */
+  tri(a, b, c, nx, ny, nz) {
+    const P = this.p, ax = P[a * 3], ay = P[a * 3 + 1], az = P[a * 3 + 2];
+    const ux = P[b * 3] - ax, uy = P[b * 3 + 1] - ay, uz = P[b * 3 + 2] - az, vx = P[c * 3] - ax, vy = P[c * 3 + 1] - ay, vz = P[c * 3 + 2] - az;
+    const cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
+    if (cx * nx + cy * ny + cz * nz >= 0) this.i.push(a, b, c); else this.i.push(a, c, b);
+  }
+  quad(a, b, c, d, nx, ny, nz) { this.tri(a, b, c, nx, ny, nz); this.tri(a, c, d, nx, ny, nz); }
+  get empty() { return this.v === 0; }
+  build() {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(this.p, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(this.n, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(this.u, 2)); g.setAttribute('color', new THREE.Float32BufferAttribute(this.c, 3));
+    g.setIndex(this.v > 65535 ? new THREE.Uint32BufferAttribute(this.i, 1) : new THREE.Uint16BufferAttribute(this.i, 1));
+    g.computeBoundingSphere(); g.computeBoundingBox(); return g;
+  }
+}
+const cssColor = (s, fallback) => { try { return s ? new THREE.Color(s) : fallback; } catch (_) { return fallback; } };
+const WALLS = ['#f0e6d2', '#e3d3b4', '#dfe3e6', '#ecc9b0', '#f6efe0', '#cdbba5', '#e7e2d3', '#d8cdb9', '#c9d3d6', '#efd9c0'].map(h => new THREE.Color(h));
+const ROOFS_T = ['#b0553d', '#a24a36', '#bb6240'].map(h => new THREE.Color(h));
+const ROOFS_F = ['#8a8d92', '#777a80', '#9a9da2'].map(h => new THREE.Color(h));
+
+/* ------------------------------------------------------------------ */
+/*  GameScene                                                          */
+/* ------------------------------------------------------------------ */
+// Mobil GPU koruması: gece en fazla 3 dinamik nokta ışığı (yüksek), 2 (orta), 0 (düşük). Diğer lambalar emissive parlar.
+const QUALITY = {
+  high:   { pr: 2,   shadow: 2048, trees: 4000, lampLights: 3 },
+  medium: { pr: 1.5, shadow: 1024, trees: 2200, lampLights: 2 },
+  low:    { pr: 1,   shadow: 0,    trees: 900,  lampLights: 0 },
+};
+const yieldNow = () => new Promise(r => setTimeout(r, 0));
+const CS = 200; // parça (chunk) boyu, metre
+
+export class GameScene {
+  /** @param {HTMLElement} container  @param {{quality?:'high'|'medium'|'low', onError?:(e:Error)=>void}} opts */
+  constructor(container, { quality = 'high', onError = () => {} } = {}) {
+    this.container = container; this.onError = onError; this.q = QUALITY[quality] || QUALITY.high;
+    this.world = null; this.lamps = []; this._frame = 0; this._time = 0; this._ch = 0; this._cp = new THREE.Vector3(0, 5, 0); this._fov = 60; this._tod = 0;
+    try {
+      this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    } catch (e) { throw new SceneError('Bu cihaz/tarayıcı WebGL desteklemiyor, 3B sahne açılamadı.', e); }
+    const r = this.renderer;
+    r.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.q.pr));
+    r.outputColorSpace = THREE.SRGBColorSpace; r.toneMapping = THREE.ACESFilmicToneMapping;
+    r.shadowMap.enabled = this.q.shadow > 0; r.shadowMap.type = THREE.PCFSoftShadowMap;
+    container.appendChild(r.domElement); r.domElement.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;display:block';
+    r.domElement.addEventListener('webglcontextlost', (e) => { e.preventDefault(); this.onError(new SceneError('Grafik bağlamı kaybedildi (bellek yetersiz olabilir). Sayfayı yenile.')); });
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(60, 1, 0.5, 1200);
+    this.scene.fog = new THREE.Fog(0xd6e6f2, 60, 700);
+    this.tex = makeTextures(r.capabilities.getMaxAnisotropy());
+    this.hemi = new THREE.HemisphereLight(0xbfd8ff, 0x6b6a55, 0.9); this.scene.add(this.hemi);
+    this.sun = new THREE.DirectionalLight(0xfff1d6, 2.8); this.scene.add(this.sun, this.sun.target);
+    if (this.q.shadow) {
+      const s = this.sun.shadow; this.sun.castShadow = true; s.mapSize.set(this.q.shadow, this.q.shadow);
+      Object.assign(s.camera, { left: -95, right: 95, top: 95, bottom: -95, near: 1, far: 500 }); s.bias = -0.0004; s.normalBias = 0.05; s.camera.updateProjectionMatrix();
+    }
+    this.skyMat = new THREE.ShaderMaterial({ vertexShader: SKY_VS, fragmentShader: SKY_FS, side: THREE.BackSide, depthWrite: false, uniforms: { top: { value: new THREE.Color() }, mid: { value: new THREE.Color() }, bot: { value: new THREE.Color() }, sunDir: { value: new THREE.Vector3(0, 1, 0) }, sunCol: { value: new THREE.Color() }, t: { value: 0 } } });
+    this.sky = new THREE.Mesh(new THREE.SphereGeometry(800, 24, 16), this.skyMat); this.sky.frustumCulled = false; this.sky.renderOrder = -10; this.scene.add(this.sky);
+    this.lampLights = []; for (let i = 0; i < this.q.lampLights; i++) { const l = new THREE.PointLight(0xffd9a0, 0, 32, 2); this.scene.add(l); this.lampLights.push(l); }
+    const T = this.tex, std = (o) => new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0, ...o });
+    this.mats = {
+      road: std({ map: T.asphaltMarked }), plain: std({ map: T.asphalt }), walk: std({ map: T.sidewalk, roughness: 0.9 }),
+      wall: std({ map: T.facade, vertexColors: true, roughness: 0.85, emissive: 0xffffff, emissiveMap: T.facadeEmissive, emissiveIntensity: 0 }),
+      roofT: std({ map: T.roofTile, vertexColors: true }), roofF: std({ map: T.roofFlat, vertexColors: true }),
+      ground: std({ map: T.ground }), trunk: std({ color: 0x5b4332 }), crown: std({ color: 0xffffff, roughness: 0.9, flatShading: true }),
+      pole: std({ color: 0x3a4048, roughness: 0.6, metalness: 0.4 }), lampHead: std({ color: 0x555555, emissive: 0xffe0a0, emissiveIntensity: 0 }),
+    };
+    T.ground.repeat.set(375, 375);
+    this.groundMesh = new THREE.Mesh(new THREE.PlaneGeometry(6000, 6000), this.mats.ground); this.groundMesh.rotation.x = -Math.PI / 2; this.groundMesh.receiveShadow = true; this.scene.add(this.groundMesh);
+    this.setTimeOfDay(0); this.resize();
+    this._onResize = () => this.resize(); window.addEventListener('resize', this._onResize);
+  }
+
+  resize() {
+    const w = this.container.clientWidth || window.innerWidth, h = this.container.clientHeight || window.innerHeight;
+    this.renderer.setSize(w, h, false); this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
+  }
+
+  /** x: 0 gündüz · 1 akşam · 2 gece (aradaki değerler karışır) */
+  setTimeOfDay(x) {
+    this._tod = x; const m = todMix(x), e = THREE.MathUtils.degToRad(m.elev), a = THREE.MathUtils.degToRad(m.azim);
+    this.sunDir = new THREE.Vector3(Math.cos(e) * Math.sin(a), Math.sin(e), Math.cos(e) * Math.cos(a)).normalize();
+    this.sun.color.copy(m.sun); this.sun.intensity = m.sunI; this.hemi.color.copy(m.hemiSky); this.hemi.groundColor.copy(m.hemiGnd); this.hemi.intensity = m.hemiI;
+    const u = this.skyMat.uniforms; u.top.value.copy(m.skyTop); u.mid.value.copy(m.skyMid); u.bot.value.copy(m.skyBot); u.sunDir.value.copy(this.sunDir); u.sunCol.value.copy(m.sun);
+    this.scene.fog.color.copy(m.fog); this.renderer.setClearColor(m.fog); this.renderer.toneMappingExposure = m.exposure;
+    this.mats.wall.emissiveIntensity = m.win * 1.4; this.mats.lampHead.emissiveIntensity = m.lamps * 3; this.lampFactor = m.lamps;
+  }
+
+  clearWorld() {
+    if (!this.world) return;
+    this.world.group.traverse(o => { if (o.geometry) o.geometry.dispose(); });
+    this.scene.remove(this.world.group); this.world = null; this.lamps = [];
+  }
+
+  /**
+   * Harita verisinden 3B dünyayı kurar (kareleri bloklamaz).
+   * @param {object} data  map.js → loadMapData() çıktısı
+   */
+  async buildWorld(data, onProgress = () => {}) {
+    try {
+      this.clearWorld();
+      const T = this.tex, group = new THREE.Group(), chunks = new Map(), bIndex = buildBuildingIndex(data.buildings);
+      const chunk = (x, z) => { const gx = Math.floor(x / CS), gz = Math.floor(z / CS), k = gx + ',' + gz; let c = chunks.get(k); if (!c) chunks.set(k, c = { road: new GeoBuf(), plain: new GeoBuf(), walk: new GeoBuf(), wall: new GeoBuf(), roofT: new GeoBuf(), roofF: new GeoBuf() }); return c; };
+      // kavşak tespiti: düğüme değen segment sayısı
+      const deg = new Map();
+      for (const r of data.roads) r.pts.forEach((_, i) => { const id = r.ids[i]; if (id == null) return; deg.set(id, (deg.get(id) || 0) + (i > 0) + (i < r.pts.length - 1)); });
+      onProgress('Yollar kuruluyor…', 0.72);
+      let n = 0;
+      for (const r of data.roads) {
+        if (r.tunnel) continue;
+        this._road(chunk, r, deg);
+        if (++n % 300 === 0) await yieldNow();
+      }
+      onProgress('Binalar kuruluyor…', 0.82);
+      n = 0;
+      for (const b of data.buildings) { this._building(chunk(b.cx, b.cz), b); if (++n % 400 === 0) await yieldNow(); }
+      onProgress('Sahne hazırlanıyor…', 0.92);
+      let tris = 0;
+      for (const c of chunks.values()) {
+        const add = (buf, mat, cast, recv) => { if (buf.empty) return; const m = new THREE.Mesh(buf.build(), mat); m.castShadow = cast; m.receiveShadow = recv; m.matrixAutoUpdate = false; group.add(m); tris += buf.i.length / 3; };
+        add(c.road, this.mats.road, false, true); add(c.plain, this.mats.plain, false, true); add(c.walk, this.mats.walk, false, true);
+        add(c.wall, this.mats.wall, true, true); add(c.roofT, this.mats.roofT, true, true); add(c.roofF, this.mats.roofF, true, true);
+      }
+      this._props(group, data, bIndex);
+      this.scene.add(group); this.world = { group, data, bIndex, chunks: chunks.size, tris };
+      onProgress('Hazır', 1);
+      return { chunks: chunks.size, triangles: tris, trees: this._treeCount || 0, lamps: this.lamps.length };
+    } catch (e) { throw (e instanceof SceneError ? e : new SceneError('3B sahne kurulurken hata: ' + (e && e.message || e), e)); }
+  }
+
+  _road(chunk, r, deg) {
+    const half = r.width / 2, y = 0.03 + 0.01 * r.cls, marked = r.cls >= 1, P = r.pts, walk = r.cls <= 3 && !r.bridge;
+    let cum = 0;
+    for (let i = 1; i < P.length; i++) {
+      const a = P[i - 1], b = P[i], dx = b[0] - a[0], dz = b[1] - a[1], L = Math.hypot(dx, dz); if (L < 0.3) continue;
+      const ux = dx / L, uz = dz / L, nx = -uz, nz = ux, c = chunk((a[0] + b[0]) / 2, (a[1] + b[1]) / 2), g = marked ? c.road : c.plain;
+      const uL = marked ? 0 : -half / 8, uR = marked ? 1 : half / 8, vA = cum / (marked ? 12 : 8), vB = (cum + L) / (marked ? 12 : 8);
+      const v0 = g.vert(a[0] + nx * half, y, a[1] + nz * half, 0, 1, 0, uL, vA), v1 = g.vert(a[0] - nx * half, y, a[1] - nz * half, 0, 1, 0, uR, vA);
+      const v2 = g.vert(b[0] - nx * half, y, b[1] - nz * half, 0, 1, 0, uR, vB), v3 = g.vert(b[0] + nx * half, y, b[1] + nz * half, 0, 1, 0, uL, vB);
+      g.quad(v0, v1, v2, v3, 0, 1, 0);
+      if (walk) {
+        const dA = deg.get(r.ids[i - 1]) || 0, dB = deg.get(r.ids[i]) || 0, tA = dA >= 3 ? 5.5 : 0, tB = dB >= 3 ? 5.5 : 0;
+        if (L - tA - tB > 2) {
+          const w = c.walk, ax = a[0] + ux * tA, az = a[1] + uz * tA, bx = b[0] - ux * tB, bz = b[1] - uz * tB, yt = 0.16, S = 2.4;
+          for (const s of [-1, 1]) {
+            const i0 = half, o0 = half + 2.8, q = (px, pz, py) => w.vert(px, py, pz, 0, 1, 0, px / S, pz / S);
+            const t0 = q(ax + nx * s * i0, az + nz * s * i0, yt), t1 = q(ax + nx * s * o0, az + nz * s * o0, yt), t2 = q(bx + nx * s * o0, bz + nz * s * o0, yt), t3 = q(bx + nx * s * i0, bz + nz * s * i0, yt);
+            w.quad(t0, t1, t2, t3, 0, 1, 0);
+            const cn = (px, pz, py) => w.vert(px, py, pz, -nx * s, 0, -nz * s, (px + pz) / S, py / S);
+            const c0 = cn(ax + nx * s * i0, az + nz * s * i0, y), c1 = cn(ax + nx * s * i0, az + nz * s * i0, yt), c2 = cn(bx + nx * s * i0, bz + nz * s * i0, yt), c3 = cn(bx + nx * s * i0, bz + nz * s * i0, y);
+            w.quad(c0, c1, c2, c3, -nx * s, 0, -nz * s);
+          }
+        }
+      }
+      cum += L;
+    }
+    // yuvarlak birleşim diskleri (kavşak ve kırılma noktaları)
+    for (let i = 0; i < P.length; i++) {
+      const end = i === 0 || i === P.length - 1; let need = end;
+      if (!end) { const a = P[i - 1], b = P[i], c2 = P[i + 1], d1x = b[0] - a[0], d1z = b[1] - a[1], d2x = c2[0] - b[0], d2z = c2[1] - b[1], cs = (d1x * d2x + d1z * d2z) / ((Math.hypot(d1x, d1z) * Math.hypot(d2x, d2z)) || 1); need = cs < 0.995 || (deg.get(r.ids[i]) || 0) >= 3; }
+      if (!need) continue;
+      const g = chunk(P[i][0], P[i][1]).plain, cx = P[i][0], cz = P[i][1], yy = y + 0.006, N = 12, v0 = g.vert(cx, yy, cz, 0, 1, 0, cx / 8, cz / 8);
+      let prev = -1, first = -1;
+      for (let k = 0; k <= N; k++) { const an = k / N * 6.2832, px = cx + Math.cos(an) * half, pz = cz + Math.sin(an) * half, v = g.vert(px, yy, pz, 0, 1, 0, px / 8, pz / 8); if (prev >= 0) g.tri(v0, prev, v, 0, 1, 0); prev = v; }
+    }
+  }
+
+  _building(c, b) {
+    const P = b.pts, n = P.length, y0 = b.minHeight || 0, y1 = b.height, id = Math.abs(b.id | 0), rr = rng(id + 7);
+    const col = cssColor(b.wallColor, WALLS[id % WALLS.length]).clone().multiplyScalar(0.94 + rr() * 0.1), w = c.wall, uo = rr();
+    let cum = 0;
+    for (let i = 0; i < n; i++) {
+      const p = P[i], q = P[(i + 1) % n], dx = q[0] - p[0], dz = q[1] - p[1], L = Math.hypot(dx, dz); if (L < 0.05) continue;
+      const nx = dz / L, nz = -dx / L, u0 = uo + cum / 14, u1 = uo + (cum + L) / 14, v0 = y0 / 3.2, v1 = y1 / 3.2;
+      const a = w.vert(p[0], y0, p[1], nx, 0, nz, u0, v0, col.r, col.g, col.b), bb = w.vert(q[0], y0, q[1], nx, 0, nz, u1, v0, col.r, col.g, col.b);
+      const cc = w.vert(q[0], y1, q[1], nx, 0, nz, u1, v1, col.r, col.g, col.b), d = w.vert(p[0], y1, p[1], nx, 0, nz, u0, v1, col.r, col.g, col.b);
+      w.quad(a, bb, cc, d, nx, 0, nz); cum += L;
+    }
+    const tile = y1 <= 13 && id % 3 !== 0, g = tile ? c.roofT : c.roofF, rc = (tile ? ROOFS_T : ROOFS_F)[id % 3];
+    const tri = THREE.ShapeUtils.triangulateShape(P.map(p => new THREE.Vector2(p[0], p[1])), []);
+    if (!tri.length) return;
+    const base = g.v; for (const p of P) g.vert(p[0], y1 + 0.02, p[1], 0, 1, 0, p[0] / 6, p[1] / 6, rc.r, rc.g, rc.b);
+    for (const t of tri) g.tri(base + t[0], base + t[1], base + t[2], 0, 1, 0);
+  }
+
+  /** Ağaç ve sokak lambaları (instanced) */
+  _props(group, data, bIndex) {
+    const r = rng(42), trees = [], lamps = [];
+    for (const road of data.roads) {
+      if (road.tunnel || road.cls > 3) continue; let carry = 0;
+      for (let i = 1; i < road.pts.length; i++) {
+        const a = road.pts[i - 1], b = road.pts[i], dx = b[0] - a[0], dz = b[1] - a[1], L = Math.hypot(dx, dz); if (L < 1) continue;
+        const ux = dx / L, uz = dz / L, nx = -uz, nz = ux, half = road.width / 2; let t = carry;
+        for (; t < L; t += 14) {
+          const k = Math.round((road.id % 97 + t / 14 + i) % 2), side = k ? 1 : -1, px = a[0] + ux * t, pz = a[1] + uz * t;
+          if (((t / 14 | 0) + i) % 2 === 0) { // ağaç
+            const off = half + 1.5, x = px + nx * side * off, z = pz + nz * side * off;
+            if (road.cls <= 2 && r() < 0.75 && !bIndex.hit(x, z, 2.5)) trees.push([x, z, 0.8 + r() * 0.7, r()]);
+          } else if (road.cls >= 1 || r() < 0.5) {
+            const x = px + nx * side * (half + 0.7), z = pz + nz * side * (half + 0.7);
+            if (!bIndex.hit(x, z, 1.5)) lamps.push([x, z, Math.atan2(-nz * side, -nx * side)]);
+          }
+        }
+        carry = t - L;
+      }
+    }
+    const nT = Math.min(trees.length, this.q.trees), m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), s = new THREE.Vector3(), p = new THREE.Vector3();
+    this._treeCount = nT;
+    if (nT) {
+      const trunk = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.14, 0.2, 3, 6).translate(0, 1.5, 0), this.mats.trunk, nT);
+      const crown = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1.9, 1).translate(0, 4.6, 0), this.mats.crown, nT), col = new THREE.Color();
+      for (let i = 0; i < nT; i++) {
+        const t = trees[i]; p.set(t[0], 0.16, t[1]); s.set(t[2], t[2] * (0.9 + t[3] * 0.4), t[2]); m.compose(p, q, s); trunk.setMatrixAt(i, m); crown.setMatrixAt(i, m);
+        col.setHSL(0.24 + t[3] * 0.08, 0.45, 0.28 + t[3] * 0.1); crown.setColorAt(i, col);
+      }
+      for (const o of [trunk, crown]) { o.castShadow = true; o.receiveShadow = true; o.frustumCulled = false; group.add(o); }
+    }
+    const nL = Math.min(lamps.length, 2500);
+    if (nL) {
+      const pole = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.07, 0.1, 6.4, 6).translate(0, 3.2, 0), this.mats.pole, nL);
+      const head = new THREE.InstancedMesh(new THREE.BoxGeometry(1.0, 0.16, 0.4).translate(0.5, 6.45, 0), this.mats.lampHead, nL);
+      for (let i = 0; i < nL; i++) {
+        const l = lamps[i]; p.set(l[0], 0.16, l[1]); e.set(0, -l[2], 0); q.setFromEuler(e); s.set(1, 1, 1); m.compose(p, q, s); pole.setMatrixAt(i, m); head.setMatrixAt(i, m);
+        this.lamps.push({ x: l[0], z: l[1], yaw: l[2] });
+      }
+      for (const o of [pole, head]) { o.castShadow = o === pole; o.frustumCulled = false; group.add(o); }
+    }
+  }
+
+  /** Takip kamerası. heading: araç yönü (radyan, ileri = (cos,sin) x–z düzleminde) */
+  chase(x, z, heading, speed, dt) {
+    let dh = heading - this._ch; while (dh > Math.PI) dh -= 2 * Math.PI; while (dh < -Math.PI) dh += 2 * Math.PI;
+    this._ch += dh * (1 - Math.exp(-dt * 5)); const sp = Math.abs(speed), dist = 7.2 + sp * 0.12, h = 2.9 + sp * 0.04, fx = Math.cos(this._ch), fz = Math.sin(this._ch);
+    const k = 1 - Math.exp(-dt * 9); this._cp.x += (x - fx * dist - this._cp.x) * k; this._cp.y += (h - this._cp.y) * k; this._cp.z += (z - fz * dist - this._cp.z) * k;
+    this.camera.position.copy(this._cp); this.camera.lookAt(x + fx * 7, 1.3, z + fz * 7);
+    const fov = 60 + Math.min(sp, 35) * 0.6; if (Math.abs(fov - this._fov) > 0.05) { this._fov += (fov - this._fov) * 0.1; this.camera.fov = this._fov; this.camera.updateProjectionMatrix(); }
+  }
+  snapCamera(x, z, heading) { this._ch = heading; this._cp.set(x - Math.cos(heading) * 7.2, 2.9, z - Math.sin(heading) * 7.2); }
+
+  /** Her karede çağır: gölge/ışık takibi, gökyüzü, lamba ışık havuzu */
+  update(dt, carX, carZ) {
+    this._frame++; this._time += dt; this.skyMat.uniforms.t.value = this._time;
+    this.sky.position.copy(this.camera.position);
+    const tx = Math.round(carX * 2) / 2, tz = Math.round(carZ * 2) / 2;
+    this.sun.target.position.set(tx, 0, tz); this.sun.position.set(tx + this.sunDir.x * 220, this.sunDir.y * 220, tz + this.sunDir.z * 220);
+    if (this.lampLights.length && this._frame % 10 === 0) {
+      if (this.lampFactor < 0.05) { for (const l of this.lampLights) l.intensity = 0; return; }
+      const near = []; for (const L of this.lamps) { const d = (L.x - carX) ** 2 + (L.z - carZ) ** 2; if (d < 6400) near.push([d, L]); }
+      near.sort((a, b) => a[0] - b[0]);
+      this.lampLights.forEach((l, i) => { const n = near[i]; if (n) { l.position.set(n[1].x, 6.2, n[1].z); l.intensity = this.lampFactor * 60; } else l.intensity = 0; });
+    }
+  }
+  render() { this.renderer.render(this.scene, this.camera); }
+
+  dispose() {
+    window.removeEventListener('resize', this._onResize); this.clearWorld();
+    this.scene.traverse(o => { if (o.geometry) o.geometry.dispose(); });
+    Object.values(this.mats).forEach(m => m.dispose()); Object.values(this.tex).forEach(t => t.dispose());
+    this.renderer.dispose(); this.renderer.domElement.remove();
+  }
+}
