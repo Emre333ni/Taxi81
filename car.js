@@ -7,7 +7,7 @@ const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 /*  Fizik: dünya-uzayı hız + yatay/boylamasına tutuş (drift ve el freni) */
 /*  Eksenler: x doğu, z güney; yön h: ileri = (cos h, sin h), sağ = (-sin h, cos h) */
 /* ------------------------------------------------------------------ */
-export const DEFAULT_STATS = { top: 22, accel: 6.5, brake: 13, grip: 9 }; // m/s, m/s², m/s², 1/s
+export const DEFAULT_STATS = { top: 36, accel: 9.5, brake: 15, grip: 9 }; // m/s, m/s², m/s², 1/s
 
 export class CarPhysics {
   constructor() {
@@ -30,13 +30,13 @@ export class CarPhysics {
     const vf0 = vf, hand = !!inp.hand, vmax = this.offroad ? Math.min(S.top, 7) : S.top;
     // --- boylamasına kuvvetler
     this.braking = false; this.reversing = false;
-    if (inp.throttle > 0) vf += S.accel * inp.throttle * dt * Math.max(0, 1 - Math.max(vf, 0) / (vmax * 1.04)) * (vf < 0 ? 2 : 1);
+    if (inp.throttle > 0) vf += S.accel * inp.throttle * dt * Math.max(0, 1 - Math.max(vf, 0) / (vmax * 1.02)) * (vf < 0 ? 2 : 1);
     if (inp.brake > 0) {
       if (vf > 0.8) { vf -= S.brake * inp.brake * dt; this.braking = true; }
       else { vf -= S.accel * 0.55 * inp.brake * dt * Math.max(0, 1 + vf / 6); this.reversing = vf < -0.1; if (vf > -0.2 && vf <= 0.8) this.braking = true; }
     }
     if (hand) { const hb = 9 * dt; vf = Math.abs(vf) <= hb ? 0 : vf - Math.sign(vf) * hb; this.braking = true; }
-    const drag = (0.25 + (this.offroad ? 0.9 : 0)) * vf + 0.006 * vf * Math.abs(vf) + (inp.throttle > 0 || inp.brake > 0 ? 0 : 0.5 * Math.sign(vf));
+    const drag = (0.05 + (this.offroad ? 0.9 : 0)) * vf + 0.0011 * vf * Math.abs(vf) + (inp.throttle > 0 || inp.brake > 0 ? 0 : 0.5 * Math.sign(vf));
     vf -= drag * dt; if (inp.throttle === 0 && inp.brake === 0 && Math.abs(vf) < 0.15) vf = 0;
     if (vf > vmax) vf = Math.max(vmax, vf - 14 * dt);
     // --- yanal tutuş: el freniyle arka tutuş çöker → drift

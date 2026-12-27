@@ -49,27 +49,81 @@ function makeTextures(aniso) {
     for (let i = 0; i < 260; i++) { const g = 100 + r() * 60 | 0; ctx.fillStyle = `rgba(${g - 20},${g + 10},${g - 40},.16)`; ctx.beginPath(); ctx.arc(r() * w, r() * h, 8 + r() * 34, 0, 6.3); ctx.fill(); }
     speckle(ctx, w, h, 7000, 70, 170, 1.6, r);
   }, { aniso });
-  // Cephe: 4 pencereli şerit (14 m × 3.2 m). Boya rengi vertex color ile çarpılır.
-  const bays = 4, lit = [], BW = 128, BH = 128;
-  for (let i = 0; i < bays; i++) lit.push(r() < 0.4);
-  const drawFacade = (ctx, emissive) => {
-    ctx.fillStyle = emissive ? '#000' : '#f1ece2'; ctx.fillRect(0, 0, BW * bays, BH);
-    if (!emissive) { speckle(ctx, BW * bays, BH, 2600, 190, 255, 1.6, r); ctx.fillStyle = 'rgba(0,0,0,.08)'; ctx.fillRect(0, BH - 6, BW * bays, 6); }
+  // Cephe: 6 stil (14 m × 3.2 m şerit). Boya rengi vertex color ile çarpılır.
+  const bays = 4, BW = 128, BH = 128, NSTYLE = 6;
+  const litA = []; for (let i = 0; i < bays; i++) litA.push(r() < 0.4);
+  const drawFacade = (ctx, emissive, st) => {
+    const W = BW * bays;
+    const base = ['#f1ece2', '#cfd8de', '#d9d3c8', '#efe6d8', '#cdb59a', '#e9e2d6'][st];
+    ctx.fillStyle = emissive ? '#000' : base; ctx.fillRect(0, 0, W, BH);
+    if (!emissive) { speckle(ctx, W, BH, st === 2 ? 5200 : 2600, 150, 255, 1.6, r); ctx.fillStyle = 'rgba(0,0,0,.08)'; ctx.fillRect(0, BH - 6, W, 6); }
+    if (!emissive && st === 4) { ctx.strokeStyle = 'rgba(80,45,30,.35)'; for (let y = 0; y < BH; y += 8) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); for (let x = (y / 8 % 2) * 12; x < W; x += 24) { ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x, y + 8); ctx.stroke(); } } }
+    const glow = (x, y, w, h) => { const g = ctx.createLinearGradient(0, y, 0, y + h); g.addColorStop(0, '#ffd890'); g.addColorStop(1, '#ff9d4a'); ctx.fillStyle = g; ctx.fillRect(x, y, w, h); };
+    const glass = (x, y, w, h, lit, tint) => { const g = ctx.createLinearGradient(x, y, x + w, y + h); if (lit) { g.addColorStop(0, '#d9b070'); g.addColorStop(1, '#a8743a'); } else { g.addColorStop(0, tint[0]); g.addColorStop(0.5, tint[1]); g.addColorStop(1, tint[2]); } ctx.fillStyle = g; ctx.fillRect(x, y, w, h); ctx.fillStyle = 'rgba(255,255,255,.2)'; ctx.beginPath(); ctx.moveTo(x, y + h * .6); ctx.lineTo(x + w * .55, y); ctx.lineTo(x + w * .8, y); ctx.lineTo(x, y + h * .95); ctx.fill(); };
+    const blue = ['#7e9bb8', '#4c6683', '#2d4058'];
     for (let i = 0; i < bays; i++) {
-      const x = i * BW + 26, y = 20, ww = BW - 52, hh = 78;
-      if (emissive) { if (lit[i]) { const g = ctx.createLinearGradient(0, y, 0, y + hh); g.addColorStop(0, '#ffd890'); g.addColorStop(1, '#ff9d4a'); ctx.fillStyle = g; ctx.fillRect(x + 4, y + 4, ww - 8, hh - 8); } continue; }
-      ctx.fillStyle = '#4b5058'; ctx.fillRect(x - 4, y - 4, ww + 8, hh + 8);                       // kasa
-      const g = ctx.createLinearGradient(x, y, x + ww, y + hh);
-      if (lit[i]) { g.addColorStop(0, '#d9b070'); g.addColorStop(1, '#a8743a'); } else { g.addColorStop(0, '#7e9bb8'); g.addColorStop(0.5, '#4c6683'); g.addColorStop(1, '#2d4058'); }
-      ctx.fillStyle = g; ctx.fillRect(x, y, ww, hh);
-      ctx.fillStyle = 'rgba(255,255,255,.22)'; ctx.beginPath(); ctx.moveTo(x, y + hh * .6); ctx.lineTo(x + ww * .55, y); ctx.lineTo(x + ww * .8, y); ctx.lineTo(x, y + hh * .95); ctx.fill(); // yansıma
-      ctx.fillStyle = '#4b5058'; ctx.fillRect(x + ww / 2 - 1.5, y, 3, hh);                          // orta denizlik
-      if (!lit[i] && r() < 0.35) { ctx.fillStyle = 'rgba(235,225,200,.85)'; ctx.fillRect(x, y, ww * (0.3 + r() * 0.4), hh); } // perde
-      ctx.fillStyle = '#d6d1c6'; ctx.fillRect(x - 7, y + hh + 4, ww + 14, 6);                       // denizlik taşı
+      const lit = ((i * 3 + st * 5) % 7) < 3, bx = i * BW;
+      if (st === 0) { // klasik: dört pencere, kasa, perde, denizlik
+        const x = bx + 26, y = 20, ww = BW - 52, hh = 78;
+        if (emissive) { if (lit) glow(x + 4, y + 4, ww - 8, hh - 8); continue; }
+        ctx.fillStyle = '#4b5058'; ctx.fillRect(x - 4, y - 4, ww + 8, hh + 8); glass(x, y, ww, hh, lit, blue);
+        ctx.fillStyle = '#4b5058'; ctx.fillRect(x + ww / 2 - 1.5, y, 3, hh);
+        if (!lit && r() < 0.35) { ctx.fillStyle = 'rgba(235,225,200,.85)'; ctx.fillRect(x, y, ww * (0.3 + r() * 0.4), hh); }
+        ctx.fillStyle = '#d6d1c6'; ctx.fillRect(x - 7, y + hh + 4, ww + 14, 6);
+      } else if (st === 1) { // ofis/cam giydirme: şerit pencere
+        const x = bx + 4, y = 28, ww = BW - 8, hh = 62;
+        if (emissive) { if (lit) glow(x, y, ww, hh); continue; }
+        ctx.fillStyle = '#3d4650'; ctx.fillRect(x - 2, y - 3, ww + 4, hh + 6); glass(x, y, ww, hh, lit, ['#9fc3dc', '#5d8bb0', '#2f5273']);
+        ctx.fillStyle = '#3d4650'; for (let k = 1; k < 3; k++) ctx.fillRect(x + k * ww / 3 - 1, y, 2, hh);
+      } else if (st === 2) { // eski/gecekondu: küçük pencere, paslı korkuluk
+        const x = bx + 40, y = 34, ww = 48, hh = 54;
+        if (emissive) { if (lit) glow(x + 3, y + 3, ww - 6, hh - 6); continue; }
+        ctx.fillStyle = '#6a6358'; ctx.fillRect(x - 3, y - 3, ww + 6, hh + 6); glass(x, y, ww, hh, lit, ['#8a98a0', '#5b6a73', '#39454c']);
+        ctx.fillStyle = '#6a6358'; ctx.fillRect(x + ww / 2 - 1, y, 2, hh);
+        ctx.fillStyle = 'rgba(70,60,50,.35)'; ctx.fillRect(bx + 20 + r() * 50, 0, 6 + r() * 14, BH);
+      } else if (st === 3) { // balkonlu apartman: balkon kapısı + korkuluk
+        const x = bx + 22, y = 14, ww = BW - 44, hh = 84;
+        if (emissive) { if (lit) glow(x + 6, y + 6, ww - 12, hh - 18); continue; }
+        ctx.fillStyle = 'rgba(0,0,0,.18)'; ctx.fillRect(bx + 8, y + 4, BW - 16, hh + 4);
+        ctx.fillStyle = '#e8e3d9'; ctx.fillRect(bx + 8, BH - 36, BW - 16, 8);
+        ctx.fillStyle = '#4b5058'; ctx.fillRect(x - 3, y - 3, ww + 6, hh - 6 + 6); glass(x, y, ww, hh - 12, lit, blue);
+        ctx.strokeStyle = '#2c3036'; ctx.lineWidth = 2; for (let k = 0; k <= 8; k++) { const xx = bx + 8 + k * (BW - 16) / 8; ctx.beginPath(); ctx.moveTo(xx, BH - 36); ctx.lineTo(xx, BH - 6); ctx.stroke(); }
+        ctx.fillStyle = '#2c3036'; ctx.fillRect(bx + 8, BH - 38, BW - 16, 3);
+      } else if (st === 4) { // taş/tuğla: kemerli pencere
+        const x = bx + 34, y = 22, ww = BW - 68, hh = 76;
+        if (emissive) { if (lit) glow(x + 3, y + 10, ww - 6, hh - 12); continue; }
+        ctx.fillStyle = '#e7dfcf'; ctx.fillRect(x - 6, y - 4, ww + 12, hh + 8);
+        ctx.beginPath(); ctx.arc(x + ww / 2, y + ww / 2, ww / 2 + 6, Math.PI, 0); ctx.fill();
+        ctx.fillStyle = '#2f3b4a'; ctx.beginPath(); ctx.arc(x + ww / 2, y + ww / 2, ww / 2, Math.PI, 0); ctx.fill(); glass(x, y + ww / 2, ww, hh - ww / 2, lit, blue);
+        ctx.fillStyle = lit ? '#2f3b4a' : '#cfc6b2'; ctx.fillRect(x + ww / 2 - 1, y, 2, hh);
+      } else { // 5: dükkân zemin katı: vitrin, kepenk, tabela
+        if (emissive) { if (lit) glow(bx + 10, 30, BW - 20, 60); continue; }
+        ctx.fillStyle = '#3a3f46'; ctx.fillRect(bx + 6, 22, BW - 12, 78); glass(bx + 10, 30, BW - 20, 60, lit, ['#a9c6d4', '#6e92a8', '#3b5a70']);
+        ctx.fillStyle = ['#b83a32', '#2e6db4', '#2f8a4f', '#d79a1c'][(i + (litA[0] ? 1 : 0)) % 4]; ctx.fillRect(bx + 6, 4, BW - 12, 16);
+        if (i % 2) { ctx.fillStyle = '#9aa0a6'; ctx.fillRect(bx + 10, 30, BW - 20, 60); ctx.strokeStyle = '#7f858b'; for (let y = 32; y < 90; y += 5) { ctx.beginPath(); ctx.moveTo(bx + 10, y); ctx.lineTo(bx + BW - 10, y); ctx.stroke(); } }
+      }
     }
   };
-  T.facade = canvasTex(BW * bays, BH, (ctx) => drawFacade(ctx, false), { aniso });
-  T.facadeEmissive = canvasTex(BW * bays, BH, (ctx) => drawFacade(ctx, true), { aniso });
+  T.facades = []; T.facadesE = [];
+  for (let st = 0; st < NSTYLE; st++) { T.facades.push(canvasTex(BW * bays, BH, (ctx) => drawFacade(ctx, false, st), { aniso })); T.facadesE.push(canvasTex(BW * bays, BH, (ctx) => drawFacade(ctx, true, st), { aniso })); }
+  // yol dokuları: çift sarı çizgili ana cadde, yıpranmış asfalt, parke taşı
+  T.asphaltDouble = canvasTex(256, 512, (ctx, w, h) => {
+    asphaltBase(ctx, w, h); ctx.fillStyle = '#e6c84a'; ctx.fillRect(w / 2 - 9, 0, 4, h); ctx.fillRect(w / 2 + 5, 0, 4, h);
+    ctx.fillStyle = 'rgba(235,235,235,.9)'; ctx.fillRect(w * 0.035, 0, 5, h); ctx.fillRect(w * 0.965 - 5, 0, 5, h);
+    ctx.fillStyle = 'rgba(235,235,235,.85)'; for (let y = 0; y < h; y += h / 2) { ctx.fillRect(w * .25 - 2, y, 4, h / 8); ctx.fillRect(w * .75 - 2, y, 4, h / 8); }
+    speckle(ctx, w, h, 1800, 60, 200, 1.2, r);
+  }, { aniso });
+  T.asphaltWorn = canvasTex(256, 256, (ctx, w, h) => {
+    ctx.fillStyle = '#5b5d60'; ctx.fillRect(0, 0, w, h);
+    for (let i = 0; i < 70; i++) { const v = 70 + r() * 50 | 0; ctx.fillStyle = `rgba(${v},${v - 4},${v - 10},.35)`; ctx.beginPath(); ctx.ellipse(r() * w, r() * h, 10 + r() * 40, 6 + r() * 24, r() * 3, 0, 6.3); ctx.fill(); }
+    ctx.fillStyle = 'rgba(20,20,22,.5)'; for (let i = 0; i < 5; i++) { ctx.beginPath(); ctx.ellipse(r() * w, r() * h, 5 + r() * 12, 3 + r() * 8, r() * 3, 0, 6.3); ctx.fill(); }
+    speckle(ctx, w, h, 5000, 40, 200, 1.7, r);
+  }, { aniso });
+  T.cobble = canvasTex(256, 256, (ctx, w, h) => {
+    ctx.fillStyle = '#6b665d'; ctx.fillRect(0, 0, w, h);
+    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) { const v = 105 + r() * 55 | 0; ctx.fillStyle = `rgb(${v},${v - 4},${v - 12})`; ctx.fillRect(x * 16 + (y % 2) * 8 - 8 + 1, y * 16 + 1, 14, 14); }
+    speckle(ctx, w, h, 1500, 60, 200, 1.2, r);
+  }, { aniso });
   T.roofTile = canvasTex(256, 256, (ctx, w, h) => {
     ctx.fillStyle = '#b0553d'; ctx.fillRect(0, 0, w, h);
     for (let y = 0; y < 16; y++)for (let x = 0; x < 16; x++) { const v = r() * 40 | 0; ctx.fillStyle = `rgb(${160 + v},${70 + v / 2},${48 + v / 3})`; ctx.fillRect(x * 16 + (y % 2) * 8 - 8, y * 16, 15, 14); }
@@ -136,6 +190,16 @@ function boxBuf(g, x0, y0, z0, x1, y1, z1, c) {
   f([[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0]], [0, 0, -1]); f([[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]], [0, 0, 1]);
   f([[x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]], [-1, 0, 0]); f([[x1, y0, z0], [x1, y0, z1], [x1, y1, z1], [x1, y1, z0]], [1, 0, 0]);
 }
+/** Duvara bitişik yönlü kutu: (cx,cz) duvar üzerindeki orta nokta, u kenar yönü, n dışa normal, d0..d1 duvardan dışa mesafe */
+function obox(g, cx, cz, ux, uz, nx, nz, hl, d0, d1, ya, yb, c) {
+  const P = (u, d, y) => [cx + ux * u + nx * d, y, cz + uz * u + nz * d];
+  const f = (pts, n) => { const v = pts.map(p => g.vert(p[0], p[1], p[2], n[0], n[1], n[2], (p[0] + p[2]) / 4, p[1] / 4, c.r, c.g, c.b)); g.quad(v[0], v[1], v[2], v[3], n[0], n[1], n[2]); };
+  f([P(-hl, d1, ya), P(hl, d1, ya), P(hl, d1, yb), P(-hl, d1, yb)], [nx, 0, nz]);
+  f([P(-hl, d0, yb), P(hl, d0, yb), P(hl, d1, yb), P(-hl, d1, yb)], [0, 1, 0]);
+  f([P(-hl, d0, ya), P(hl, d0, ya), P(hl, d1, ya), P(-hl, d1, ya)], [0, -1, 0]);
+  f([P(-hl, d0, ya), P(-hl, d1, ya), P(-hl, d1, yb), P(-hl, d0, yb)], [-ux, 0, -uz]);
+  f([P(hl, d0, ya), P(hl, d1, ya), P(hl, d1, yb), P(hl, d0, yb)], [ux, 0, uz]);
+}
 /** Binanın yönlü sınırlayıcı dikdörtgeni (en uzun kenar boyunca) */
 function obbRect(P) {
   let bl = 0, ex = 1, ez = 0;
@@ -145,7 +209,7 @@ function obbRect(P) {
   return { ux: ex, uz: ez, vx, vz, u0, u1, v0, v1, area: (u1 - u0) * (v1 - v0) };
 }
 const cssColor = (s, fallback) => { try { return s ? new THREE.Color(s) : fallback; } catch (_) { return fallback; } };
-const WALLS = ['#f0e6d2', '#e3d3b4', '#dfe3e6', '#ecc9b0', '#f6efe0', '#cdbba5', '#e7e2d3', '#d8cdb9', '#c9d3d6', '#efd9c0'].map(h => new THREE.Color(h));
+const WALLS = ['#f0e6d2', '#e3d3b4', '#dfe3e6', '#ecc9b0', '#f6efe0', '#cdbba5', '#e7e2d3', '#d8cdb9', '#c9d3d6', '#efd9c0', '#f3d77e', '#e8b3a2', '#b9c7a8', '#a9b7c8', '#ffffff', '#c9b79c', '#d9a58b', '#9fa3a8'].map(h => new THREE.Color(h));
 const ROOFS_T = ['#b0553d', '#a24a36', '#bb6240'].map(h => new THREE.Color(h));
 const ROOFS_F = ['#8a8d92', '#777a80', '#9a9da2'].map(h => new THREE.Color(h));
 
@@ -192,7 +256,8 @@ export class GameScene {
     this.mats = {
       road: std({ map: T.asphaltMarked }), plain: std({ map: T.asphalt }), walk: std({ map: T.sidewalk, roughness: 0.9, vertexColors: true }),
       mark: std({ color: 0xf2f2f2, roughness: 0.8, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
-      wall: std({ map: T.facade, vertexColors: true, roughness: 0.85, emissive: 0xffffff, emissiveMap: T.facadeEmissive, emissiveIntensity: 0 }),
+      walls: T.facades.map((f, i) => std({ map: f, vertexColors: true, roughness: 0.85, emissive: 0xffffff, emissiveMap: T.facadesE[i], emissiveIntensity: 0 })),
+      roadD: std({ map: T.asphaltDouble }), plainW: std({ map: T.asphaltWorn }), cobble: std({ map: T.cobble, roughness: 1 }),
       roofT: std({ map: T.roofTile, vertexColors: true }), roofF: std({ map: T.roofFlat, vertexColors: true }),
       ground: std({ map: T.ground }), trunk: std({ color: 0x5b4332 }), crown: std({ color: 0xffffff, roughness: 0.9, flatShading: true }),
       pole: std({ color: 0x3a4048, roughness: 0.6, metalness: 0.4 }), lampHead: std({ color: 0x555555, emissive: 0xffe0a0, emissiveIntensity: 0 }),
@@ -216,7 +281,7 @@ export class GameScene {
     this.sun.color.copy(m.sun); this.sun.intensity = m.sunI; this.hemi.color.copy(m.hemiSky); this.hemi.groundColor.copy(m.hemiGnd); this.hemi.intensity = m.hemiI;
     const u = this.skyMat.uniforms; u.top.value.copy(m.skyTop); u.mid.value.copy(m.skyMid); u.bot.value.copy(m.skyBot); u.sunDir.value.copy(this.sunDir); u.sunCol.value.copy(m.sun);
     this.scene.fog.color.copy(m.fog); this.renderer.setClearColor(m.fog); this.renderer.toneMappingExposure = m.exposure;
-    this.mats.wall.emissiveIntensity = m.win * 1.4; this.mats.lampHead.emissiveIntensity = m.lamps * 3; this.lampFactor = m.lamps;
+    for (const wm of this.mats.walls) wm.emissiveIntensity = m.win * 1.4; this.mats.lampHead.emissiveIntensity = m.lamps * 3; this.lampFactor = m.lamps;
   }
 
   addDynamic(obj) { this.dynamic.add(obj); } removeDynamic(obj) { this.dynamic.remove(obj); }
@@ -235,7 +300,7 @@ export class GameScene {
     try {
       this.clearWorld();
       const T = this.tex, group = new THREE.Group(), chunks = new Map(), bIndex = buildBuildingIndex(data.buildings);
-      const chunk = (x, z) => { const gx = Math.floor(x / CS), gz = Math.floor(z / CS), k = gx + ',' + gz; let c = chunks.get(k); if (!c) chunks.set(k, c = { road: new GeoBuf(), plain: new GeoBuf(), walk: new GeoBuf(), mark: new GeoBuf(), wall: new GeoBuf(), roofT: new GeoBuf(), roofF: new GeoBuf() }); return c; };
+      const chunk = (x, z) => { const gx = Math.floor(x / CS), gz = Math.floor(z / CS), k = gx + ',' + gz; let c = chunks.get(k); if (!c) chunks.set(k, c = { road: new GeoBuf(), plain: new GeoBuf(), walk: new GeoBuf(), mark: new GeoBuf(), roadD: new GeoBuf(), plainW: new GeoBuf(), cobble: new GeoBuf(), walls: [0, 1, 2, 3, 4, 5].map(() => new GeoBuf()), roofT: new GeoBuf(), roofF: new GeoBuf() }); return c; };
       // kavşak tespiti: düğüme değen segment sayısı
       const deg = new Map();
       for (const r of data.roads) r.pts.forEach((_, i) => { const id = r.ids[i]; if (id == null) return; deg.set(id, (deg.get(id) || 0) + (i > 0) + (i < r.pts.length - 1)); });
@@ -254,8 +319,8 @@ export class GameScene {
       let tris = 0;
       for (const c of chunks.values()) {
         const add = (buf, mat, cast, recv) => { if (buf.empty) return; const m = new THREE.Mesh(buf.build(), mat); m.castShadow = cast; m.receiveShadow = recv; m.matrixAutoUpdate = false; group.add(m); tris += buf.i.length / 3; };
-        add(c.road, this.mats.road, false, true); add(c.plain, this.mats.plain, false, true); add(c.walk, this.mats.walk, false, true); add(c.mark, this.mats.mark, false, true);
-        add(c.wall, this.mats.wall, true, true); add(c.roofT, this.mats.roofT, true, true); add(c.roofF, this.mats.roofF, true, true);
+        add(c.road, this.mats.road, false, true); add(c.plain, this.mats.plain, false, true); add(c.walk, this.mats.walk, false, true); add(c.mark, this.mats.mark, false, true); add(c.roadD, this.mats.roadD, false, true); add(c.plainW, this.mats.plainW, false, true); add(c.cobble, this.mats.cobble, false, true);
+        c.walls.forEach((wb, k) => add(wb, this.mats.walls[k], true, true)); add(c.roofT, this.mats.roofT, true, true); add(c.roofF, this.mats.roofF, true, true);
       }
       this._props(group, data, bIndex);
       this.scene.add(group); this.world = { group, data, bIndex, chunks: chunks.size, tris };
@@ -269,7 +334,7 @@ export class GameScene {
     let cum = 0;
     for (let i = 1; i < P.length; i++) {
       const a = P[i - 1], b = P[i], dx = b[0] - a[0], dz = b[1] - a[1], L = Math.hypot(dx, dz); if (L < 0.3) continue;
-      const ux = dx / L, uz = dz / L, nx = -uz, nz = ux, c = chunk((a[0] + b[0]) / 2, (a[1] + b[1]) / 2), g = marked ? c.road : c.plain;
+      const ux = dx / L, uz = dz / L, nx = -uz, nz = ux, c = chunk((a[0] + b[0]) / 2, (a[1] + b[1]) / 2), g = marked ? (r.cls >= 3 ? c.roadD : c.road) : (r.cls === 0 && r.width < 5 ? c.cobble : (r.id % 3 === 0 ? c.plainW : c.plain));
       const uL = marked ? 0 : -half / 8, uR = marked ? 1 : half / 8, vA = cum / (marked ? 12 : 8), vB = (cum + L) / (marked ? 12 : 8);
       const v0 = g.vert(a[0] + nx * half, y, a[1] + nz * half, 0, 1, 0, uL, vA), v1 = g.vert(a[0] - nx * half, y, a[1] - nz * half, 0, 1, 0, uR, vA);
       const v2 = g.vert(b[0] - nx * half, y, b[1] - nz * half, 0, 1, 0, uR, vB), v3 = g.vert(b[0] + nx * half, y, b[1] + nz * half, 0, 1, 0, uL, vB);
@@ -279,7 +344,7 @@ export class GameScene {
         if (L - tA - tB > 2) {
           const w = c.walk, ax = a[0] + ux * tA, az = a[1] + uz * tA, bx = b[0] - ux * tB, bz = b[1] - uz * tB, yt = 0.16, S = 2.4;
           for (const s of [-1, 1]) {
-            const i0 = half, o0 = half + 2.8, lp = half + 0.3, q = (px, pz, py, k) => w.vert(px, py, pz, 0, 1, 0, px / S, pz / S, k, k, k);
+            const i0 = half, o0 = half + (r.cls >= 3 ? 3.6 : 2.4 + (r.id % 3) * 0.5), lp = half + 0.3, tint = 0.9 + (r.id % 5) * 0.04, q = (px, pz, py, k) => w.vert(px, py, pz, 0, 1, 0, px / S, pz / S, k * tint, k * tint, k * tint);
             const t0 = q(ax + nx * s * lp, az + nz * s * lp, yt, 0.92), t1 = q(ax + nx * s * o0, az + nz * s * o0, yt, 0.92), t2 = q(bx + nx * s * o0, bz + nz * s * o0, yt, 0.92), t3 = q(bx + nx * s * lp, bz + nz * s * lp, yt, 0.92);
             w.quad(t0, t1, t2, t3, 0, 1, 0);
             const l0 = q(ax + nx * s * i0, az + nz * s * i0, yt + 0.004, 1.12), l1 = q(ax + nx * s * lp, az + nz * s * lp, yt + 0.004, 1.12), l2 = q(bx + nx * s * lp, bz + nz * s * lp, yt + 0.004, 1.12), l3 = q(bx + nx * s * i0, bz + nz * s * i0, yt + 0.004, 1.12);
@@ -305,14 +370,49 @@ export class GameScene {
 
   _building(c, b) {
     const P = b.pts, n = P.length, y0 = b.minHeight || 0, y1 = b.height, id = Math.abs(b.id | 0), rr = rng(id + 7);
-    const col = cssColor(b.wallColor, WALLS[id % WALLS.length]).clone().multiplyScalar(0.94 + rr() * 0.1), w = c.wall, uo = rr();
+    const hh = (id * 2654435761 >>> 0) % 1000 / 1000, tall = y1 >= 20 && b.area > 350;
+    let st = tall ? (hh < 0.5 ? 1 : 3) : y1 <= 7 ? [2, 0, 4, 2, 0][Math.floor(hh * 5)] : [0, 3, 3, 0, 4, 3, 1][Math.floor(hh * 7)];
+    const shop = y1 >= 8.5 && st !== 1 && st !== 2 && hh * 3 % 1 < 0.45, fh = 3 + rr() * 0.5, bayW = 10.5 + rr() * 6, ys = y0 + 3.4;
+    const col = cssColor(b.wallColor, WALLS[id % WALLS.length]).clone().multiplyScalar(0.9 + rr() * 0.18), uo = rr();
+    if (st === 1) col.lerp(new THREE.Color(0xc9d2d8), 0.5);
+    const w = c.walls[st], w5 = c.walls[5];
     let cum = 0;
     for (let i = 0; i < n; i++) {
       const p = P[i], q = P[(i + 1) % n], dx = q[0] - p[0], dz = q[1] - p[1], L = Math.hypot(dx, dz); if (L < 0.05) continue;
-      const nx = dz / L, nz = -dx / L, u0 = uo + cum / 14, u1 = uo + (cum + L) / 14, v0 = y0 / 3.2, v1 = y1 / 3.2;
-      const a = w.vert(p[0], y0, p[1], nx, 0, nz, u0, v0, col.r, col.g, col.b), bb = w.vert(q[0], y0, q[1], nx, 0, nz, u1, v0, col.r, col.g, col.b);
-      const cc = w.vert(q[0], y1, q[1], nx, 0, nz, u1, v1, col.r, col.g, col.b), d = w.vert(p[0], y1, p[1], nx, 0, nz, u0, v1, col.r, col.g, col.b);
-      w.quad(a, bb, cc, d, nx, 0, nz); cum += L;
+      const nx = dz / L, nz = -dx / L, u0 = uo + cum / bayW, u1 = uo + (cum + L) / bayW;
+      const wallQ = (buf, ya, yb, va, vb) => {
+        const a = buf.vert(p[0], ya, p[1], nx, 0, nz, u0, va, col.r, col.g, col.b), bb = buf.vert(q[0], ya, q[1], nx, 0, nz, u1, va, col.r, col.g, col.b);
+        const cc = buf.vert(q[0], yb, q[1], nx, 0, nz, u1, vb, col.r, col.g, col.b), d = buf.vert(p[0], yb, p[1], nx, 0, nz, u0, vb, col.r, col.g, col.b);
+        buf.quad(a, bb, cc, d, nx, 0, nz);
+      };
+      if (shop) { wallQ(w5, y0, ys, 0, 1); wallQ(w, ys, y1, 0, (y1 - ys) / fh); } else wallQ(w, y0, y1, y0 / fh, y1 / fh);
+      cum += L;
+    }
+    // cephe detayları: kornişler, balkon plakaları, zemin kat kaidesi, çatı katı
+    {
+      const gF = c.roofF, rd = rng(id + 31), cor = col.clone().lerp(new THREE.Color(0xffffff), 0.35), bal = new THREE.Color(0xd8d4ca), rail = new THREE.Color(0x3a3f46);
+      const floors = Math.max(1, Math.floor((y1 - y0) / fh)); let balN = 0;
+      for (let i = 0; i < n; i++) {
+        const p = P[i], q = P[(i + 1) % n], dx = q[0] - p[0], dz = q[1] - p[1], L = Math.hypot(dx, dz); if (L < 3) continue;
+        let nx = dz / L, nz = -dx / L; const ux = dx / L, uz = dz / L, mx = (p[0] + q[0]) / 2, mz = (p[1] + q[1]) / 2;
+        if (pipPoly(P, mx + nx * 0.4, mz + nz * 0.4)) { nx = -nx; nz = -nz; }          // dışa bak
+        if (st !== 2 && st !== 1 && y1 > 7) obox(gF, mx, mz, ux, uz, nx, nz, L / 2, 0, 0.28, y1 - 0.35, y1 + 0.05, cor);   // korniş
+        if (L > 6) obox(gF, mx, mz, ux, uz, nx, nz, L / 2, 0, 0.06, y0, y0 + 0.9, col.clone().multiplyScalar(0.72));          // kaide
+        if (st === 3 && floors >= 2 && L >= 7 && balN < 14) {
+          const nb = Math.min(3, Math.floor(L / bayW)), step = L / (nb || 1);
+          for (let k = 0; k < nb && balN < 14; k++) {
+            if (rd() < 0.25) continue; const u = -L / 2 + step * (k + 0.5), cx = mx + ux * u, cz = mz + uz * u;
+            for (let f = 1; f < Math.min(floors, 6) && balN < 14; f += (f === 1 && shop ? 1 : 1)) {
+              const yb = y0 + f * fh + 0.05; balN++;
+              obox(gF, cx, cz, ux, uz, nx, nz, 1.5, 0, 1.15, yb, yb + 0.16, bal); obox(gF, cx, cz, ux, uz, nx, nz, 1.5, 1.0, 1.1, yb + 0.16, yb + 1.05, rail);
+            }
+          }
+        }
+      }
+      if (y1 >= 15 && st !== 2 && b.area > 200 && b.area < 1500) {              // çatı katı: küçülen üst kat
+        const s2 = Math.min(5, Math.sqrt(b.area) * 0.22), x0 = b.cx - s2, x1 = b.cx + s2, z0 = b.cz - s2, z1 = b.cz + s2;
+        if (pipPoly(P, x0, z0) && pipPoly(P, x1, z0) && pipPoly(P, x0, z1) && pipPoly(P, x1, z1)) boxBuf(gF, x0, y1, z0, x1, y1 + 3, z1, col.clone().lerp(new THREE.Color(0xffffff), 0.2));
+      }
     }
     const low = y1 <= 13, tile = low && id % 3 !== 0, g = tile ? c.roofT : c.roofF, rc = (tile ? ROOFS_T : ROOFS_F)[id % 3];
     const tri = THREE.ShapeUtils.triangulateShape(P.map(p => new THREE.Vector2(p[0], p[1])), []);
@@ -342,7 +442,7 @@ export class GameScene {
 
   /** Beşik çatı: dikdörtgene yakın alçak binalar için kiremit, saçak, alın üçgenleri */
   _gable(c, o, y1, rc, col, uo) {
-    const g = c.roofT, w = c.wall, pt = (u, v) => [o.ux * u + o.vx * v, o.uz * u + o.vz * v], ov = 0.45, vm = (o.v0 + o.v1) / 2;
+    const g = c.roofT, w = c.walls[0], pt = (u, v) => [o.ux * u + o.vx * v, o.uz * u + o.vz * v], ov = 0.45, vm = (o.v0 + o.v1) / 2;
     const rh = Math.min(3.2, Math.max(1.2, (o.v1 - o.v0) * 0.3)), ye = y1 - 0.12, yr = y1 + rh, ua = o.u0 - ov, ub = o.u1 + ov;
     const half = (o.v1 - o.v0) / 2 + ov, al = Math.atan2(rh + 0.12, half), sn = Math.sin(al), cs = Math.cos(al);
     for (const sd of [-1, 1]) {
