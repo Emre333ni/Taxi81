@@ -93,6 +93,31 @@ function signTexture() {
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
 }
 
+/**
+ * GLB yükleyici: adresleri sırayla dener. Önce HEAD ile dosyanın var olup olmadığına bakar (404'ü anlaşılır raporlamak için).
+ * @returns {Promise<{scene:THREE.Object3D|null, url:string|null, tried:{url:string,error:string}[]}>}
+ */
+export async function loadGLB(urls) {
+  const tried = [];
+  for (const url of urls) {
+    try {
+      let r; try { r = await fetch(url, { method: 'HEAD' }); } catch (e) { throw new Error('ağ hatası: ' + (e && e.message || e)); }
+      if (!r.ok) throw new Error('HTTP ' + r.status + (r.status === 404 ? ' (dosya bulunamadı)' : ''));
+      const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
+      const gltf = await new GLTFLoader().loadAsync(url);
+      return { scene: gltf.scene, url, tried };
+    } catch (e) { tried.push({ url, error: String(e && e.message || e) }); }
+  }
+  return { scene: null, url: null, tried };
+}
+/** Modeli 'length' metreye ölçekler, tabanı y=0'a, merkezi orijine alır. */
+export function normalizeModel(m, length = 4.5, yaw = 0) {
+  m.rotation.y = yaw; m.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(m), size = box.getSize(new THREE.Vector3()), k = length / Math.max(size.x, size.z, 0.01);
+  m.scale.multiplyScalar(k); m.updateMatrixWorld(true); box.setFromObject(m); const c = box.getCenter(new THREE.Vector3()); m.position.set(-c.x, -box.min.y, -c.z); return m;
+}
+const RX = { wheel: /wheel|tire|tyre|tekerlek|lastik/i, head: /head|far|front.?light|lamp|farlar/i, tail: /brake|tail|stop|rear.?light|fren|stoplamba/i, body: /body|paint|karoseri|govde|gövde|carpaint/i };
+
 export class Car {
   /** @param {THREE.Scene} scene */
   constructor(scene, { paint = 0xf5c518 } = {}) {
@@ -106,19 +131,27 @@ export class Car {
     this.group.add(this.headSpot, this.headSpot.target);
   }
 
-  /** GLB varsa yükler (assets/models/taxi.glb). Başarısızsa yedek model kalır; sebep this.glbError'da. */
-  async loadModel(url = 'assets/models/taxi.glb', { yaw = 0, length = 4.5, wheelNames = /wheel|tire|tyre|tekerlek/i, wheelAxis = 'z' } = {}) {
+  /**
+   * GLB yükler: ./assets/taxi.glb (yedek: assets/models/taxi.glb). Yüklenirse tekerlekler (isim: wheel/tire/tekerlek),
+   * farlar (head/far/lamp), fren lambaları (brake/tail/stop/fren) ve gövde boyası (body/paint) isim eşleşmesiyle bağlanır.
+   * Yüklenemezse yedek model kalır; sonuçta hangi yolların neden denendiği döner.
+   */
+  async loadModel(urls = ['./assets/taxi.glb', 'assets/models/taxi.glb'], { yaw = 0, length = 4.5 } = {}) {
+    const res = await loadGLB(urls);
+    if (!res.scene) { this.glbError = res.tried.map(t => `${t.url} → ${t.error}`).join('\n'); return { source: 'fallback', tried: res.tried, error: this.glbError }; }
     try {
-      const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
-      const gltf = await new GLTFLoader().loadAsync(url);
-      const m = gltf.scene; m.rotation.y = yaw;
-      const box = new THREE.Box3().setFromObject(m), size = box.getSize(new THREE.Vector3()), k = length / Math.max(size.x, size.z, 0.01);
-      m.scale.setScalar(k); box.setFromObject(m); const c = box.getCenter(new THREE.Vector3()); m.position.set(-c.x, -box.min.y, -c.z);
-      const wheels = []; m.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } if (wheelNames.test(o.name)) wheels.push(o); });
+      const m = normalizeModel(res.scene, length, yaw), wheels = [], heads = [], tails = [], mats = new Set();
+      m.traverse(o => {
+        if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; }
+        if (RX.wheel.test(o.name)) wheels.push(o);
+        if (o.isMesh) for (const mt of [].concat(o.material)) { if (!mt || mats.has(mt)) continue; mats.add(mt); const nm = (mt.name || '') + ' ' + o.name;
+          if (RX.tail.test(nm) && mt.emissive) tails.push(mt); else if (RX.head.test(nm) && mt.emissive) heads.push(mt); else if (RX.body.test(mt.name || '') && mt.color) this.paintMat = mt; }
+      });
       this.body.remove(this.fallback); this.body.add(m); this.model = m; this.source = 'glb';
-      this.wheels = wheels.map(o => ({ obj: o, axis: wheelAxis, radius: 0.33 })); this.steerWheels = [];
-      return { source: 'glb', wheels: wheels.length };
-    } catch (e) { this.glbError = String(e && e.message || e); return { source: 'fallback', error: this.glbError }; }
+      this.wheels = wheels.map(o => ({ obj: o, axis: 'x', radius: 0.33 })); this.steerWheels = [];
+      this.tailMats = tails; this.headMats = heads; this.tailMat = null; this.headMat = null; this.glbError = null;
+      return { source: 'glb', url: res.url, wheels: wheels.length, heads: heads.length, tails: tails.length, paint: !!this.paintMat };
+    } catch (e) { this.glbError = String(e && e.message || e); return { source: 'fallback', error: this.glbError, tried: res.tried }; }
   }
 
   setPaint(hex) { if (this.paintMat) this.paintMat.color.set(hex); }
@@ -165,7 +198,7 @@ export class Car {
   }
 
   /** Gece/akşam için farları aç: f 0..1 */
-  setNight(f) { this.headSpot.intensity = f > 0.25 ? 90 * f : 0; if (this.headMat) this.headMat.emissiveIntensity = 0.25 + 2.2 * f; this._nightF = f; }
+  setNight(f) { this.headSpot.intensity = f > 0.25 ? 90 * f : 0; const hI = 0.25 + 2.2 * f; if (this.headMat) this.headMat.emissiveIntensity = hI; if (this.headMats) for (const h of this.headMats) h.emissiveIntensity = hI; this._nightF = f; }
 
   /** Fiziği ilerlet ve görseli senkronla */
   update(dt, inp) {
@@ -175,7 +208,8 @@ export class Car {
     const roll = (p.vf * dt) / 0.34;
     for (const w of this.wheels) w.obj.rotation[w.axis] -= roll / (0.34 / w.radius);
     for (const s of this.steerWheels) s.rotation.y = -p.steer * 0.9;
-    if (this.tailMat) this.tailMat.emissiveIntensity = p.braking ? 3.2 : 0.25 + 0.4 * (this._nightF || 0);
+    const tI = p.braking ? 3.2 : 0.25 + 0.4 * (this._nightF || 0);
+    if (this.tailMat) this.tailMat.emissiveIntensity = tI; if (this.tailMats) for (const t of this.tailMats) t.emissiveIntensity = tI;
   }
   dispose() { this.scene.remove(this.group); this.group.traverse(o => { if (o.geometry) o.geometry.dispose(); }); }
 }

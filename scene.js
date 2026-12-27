@@ -1,6 +1,6 @@
 // scene.js — Three.js sahne çekirdeği: renderer, gökyüzü, ışık/gölge, sis, prosedürel dokular, dünya inşası.
 import * as THREE from 'three';
-import { buildBuildingIndex, ROAD_WIDTH } from './map.js';
+import { buildBuildingIndex, buildJunctions, ROAD_WIDTH } from './map.js';
 
 export class SceneError extends Error { constructor(msg, cause) { super(msg); this.name = 'SceneError'; this.cause = cause; } }
 
@@ -128,6 +128,22 @@ class GeoBuf {
     g.computeBoundingSphere(); g.computeBoundingBox(); return g;
   }
 }
+function pipPoly(P, x, z) { let c = false; for (let i = 0, j = P.length - 1; i < P.length; j = i++) { const a = P[i], b = P[j]; if ((a[1] > z) !== (b[1] > z) && x < (b[0] - a[0]) * (z - a[1]) / (b[1] - a[1]) + a[0]) c = !c; } return c; }
+/** Düz kutu (planar uv) */
+function boxBuf(g, x0, y0, z0, x1, y1, z1, c) {
+  const f = (pts, n) => { const v = pts.map(p => g.vert(p[0], p[1], p[2], n[0], n[1], n[2], (p[0] + p[2]) / 4, p[1] / 4, c.r, c.g, c.b)); g.quad(v[0], v[1], v[2], v[3], n[0], n[1], n[2]); };
+  f([[x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1]], [0, 1, 0]);
+  f([[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0]], [0, 0, -1]); f([[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]], [0, 0, 1]);
+  f([[x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]], [-1, 0, 0]); f([[x1, y0, z0], [x1, y0, z1], [x1, y1, z1], [x1, y1, z0]], [1, 0, 0]);
+}
+/** Binanın yönlü sınırlayıcı dikdörtgeni (en uzun kenar boyunca) */
+function obbRect(P) {
+  let bl = 0, ex = 1, ez = 0;
+  for (let i = 0; i < P.length; i++) { const a = P[i], b = P[(i + 1) % P.length], L = Math.hypot(b[0] - a[0], b[1] - a[1]); if (L > bl) { bl = L; ex = (b[0] - a[0]) / L; ez = (b[1] - a[1]) / L; } }
+  const vx = -ez, vz = ex; let u0 = 1e9, u1 = -1e9, v0 = 1e9, v1 = -1e9;
+  for (const p of P) { const u = p[0] * ex + p[1] * ez, v = p[0] * vx + p[1] * vz; u0 = Math.min(u0, u); u1 = Math.max(u1, u); v0 = Math.min(v0, v); v1 = Math.max(v1, v); }
+  return { ux: ex, uz: ez, vx, vz, u0, u1, v0, v1, area: (u1 - u0) * (v1 - v0) };
+}
 const cssColor = (s, fallback) => { try { return s ? new THREE.Color(s) : fallback; } catch (_) { return fallback; } };
 const WALLS = ['#f0e6d2', '#e3d3b4', '#dfe3e6', '#ecc9b0', '#f6efe0', '#cdbba5', '#e7e2d3', '#d8cdb9', '#c9d3d6', '#efd9c0'].map(h => new THREE.Color(h));
 const ROOFS_T = ['#b0553d', '#a24a36', '#bb6240'].map(h => new THREE.Color(h));
@@ -174,7 +190,8 @@ export class GameScene {
     this.lampLights = []; for (let i = 0; i < this.q.lampLights; i++) { const l = new THREE.PointLight(0xffd9a0, 0, 32, 2); this.scene.add(l); this.lampLights.push(l); }
     const T = this.tex, std = (o) => new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0, ...o });
     this.mats = {
-      road: std({ map: T.asphaltMarked }), plain: std({ map: T.asphalt }), walk: std({ map: T.sidewalk, roughness: 0.9 }),
+      road: std({ map: T.asphaltMarked }), plain: std({ map: T.asphalt }), walk: std({ map: T.sidewalk, roughness: 0.9, vertexColors: true }),
+      mark: std({ color: 0xf2f2f2, roughness: 0.8, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
       wall: std({ map: T.facade, vertexColors: true, roughness: 0.85, emissive: 0xffffff, emissiveMap: T.facadeEmissive, emissiveIntensity: 0 }),
       roofT: std({ map: T.roofTile, vertexColors: true }), roofF: std({ map: T.roofFlat, vertexColors: true }),
       ground: std({ map: T.ground }), trunk: std({ color: 0x5b4332 }), crown: std({ color: 0xffffff, roughness: 0.9, flatShading: true }),
@@ -182,6 +199,7 @@ export class GameScene {
     };
     T.ground.repeat.set(375, 375);
     this.groundMesh = new THREE.Mesh(new THREE.PlaneGeometry(6000, 6000), this.mats.ground); this.groundMesh.rotation.x = -Math.PI / 2; this.groundMesh.receiveShadow = true; this.scene.add(this.groundMesh);
+    this.dynamic = new THREE.Group(); this.scene.add(this.dynamic); // trafik vb. hareketli nesneler
     this.setTimeOfDay(0); this.resize();
     this._onResize = () => this.resize(); window.addEventListener('resize', this._onResize);
   }
@@ -201,6 +219,8 @@ export class GameScene {
     this.mats.wall.emissiveIntensity = m.win * 1.4; this.mats.lampHead.emissiveIntensity = m.lamps * 3; this.lampFactor = m.lamps;
   }
 
+  addDynamic(obj) { this.dynamic.add(obj); } removeDynamic(obj) { this.dynamic.remove(obj); }
+
   clearWorld() {
     if (!this.world) return;
     this.world.group.traverse(o => { if (o.geometry) o.geometry.dispose(); });
@@ -215,7 +235,7 @@ export class GameScene {
     try {
       this.clearWorld();
       const T = this.tex, group = new THREE.Group(), chunks = new Map(), bIndex = buildBuildingIndex(data.buildings);
-      const chunk = (x, z) => { const gx = Math.floor(x / CS), gz = Math.floor(z / CS), k = gx + ',' + gz; let c = chunks.get(k); if (!c) chunks.set(k, c = { road: new GeoBuf(), plain: new GeoBuf(), walk: new GeoBuf(), wall: new GeoBuf(), roofT: new GeoBuf(), roofF: new GeoBuf() }); return c; };
+      const chunk = (x, z) => { const gx = Math.floor(x / CS), gz = Math.floor(z / CS), k = gx + ',' + gz; let c = chunks.get(k); if (!c) chunks.set(k, c = { road: new GeoBuf(), plain: new GeoBuf(), walk: new GeoBuf(), mark: new GeoBuf(), wall: new GeoBuf(), roofT: new GeoBuf(), roofF: new GeoBuf() }); return c; };
       // kavşak tespiti: düğüme değen segment sayısı
       const deg = new Map();
       for (const r of data.roads) r.pts.forEach((_, i) => { const id = r.ids[i]; if (id == null) return; deg.set(id, (deg.get(id) || 0) + (i > 0) + (i < r.pts.length - 1)); });
@@ -226,6 +246,7 @@ export class GameScene {
         this._road(chunk, r, deg);
         if (++n % 300 === 0) await yieldNow();
       }
+      for (const j of buildJunctions(data.roads)) this._junction(chunk, j);
       onProgress('Binalar kuruluyor…', 0.82);
       n = 0;
       for (const b of data.buildings) { this._building(chunk(b.cx, b.cz), b); if (++n % 400 === 0) await yieldNow(); }
@@ -233,7 +254,7 @@ export class GameScene {
       let tris = 0;
       for (const c of chunks.values()) {
         const add = (buf, mat, cast, recv) => { if (buf.empty) return; const m = new THREE.Mesh(buf.build(), mat); m.castShadow = cast; m.receiveShadow = recv; m.matrixAutoUpdate = false; group.add(m); tris += buf.i.length / 3; };
-        add(c.road, this.mats.road, false, true); add(c.plain, this.mats.plain, false, true); add(c.walk, this.mats.walk, false, true);
+        add(c.road, this.mats.road, false, true); add(c.plain, this.mats.plain, false, true); add(c.walk, this.mats.walk, false, true); add(c.mark, this.mats.mark, false, true);
         add(c.wall, this.mats.wall, true, true); add(c.roofT, this.mats.roofT, true, true); add(c.roofF, this.mats.roofF, true, true);
       }
       this._props(group, data, bIndex);
@@ -258,12 +279,14 @@ export class GameScene {
         if (L - tA - tB > 2) {
           const w = c.walk, ax = a[0] + ux * tA, az = a[1] + uz * tA, bx = b[0] - ux * tB, bz = b[1] - uz * tB, yt = 0.16, S = 2.4;
           for (const s of [-1, 1]) {
-            const i0 = half, o0 = half + 2.8, q = (px, pz, py) => w.vert(px, py, pz, 0, 1, 0, px / S, pz / S);
-            const t0 = q(ax + nx * s * i0, az + nz * s * i0, yt), t1 = q(ax + nx * s * o0, az + nz * s * o0, yt), t2 = q(bx + nx * s * o0, bz + nz * s * o0, yt), t3 = q(bx + nx * s * i0, bz + nz * s * i0, yt);
+            const i0 = half, o0 = half + 2.8, lp = half + 0.3, q = (px, pz, py, k) => w.vert(px, py, pz, 0, 1, 0, px / S, pz / S, k, k, k);
+            const t0 = q(ax + nx * s * lp, az + nz * s * lp, yt, 0.92), t1 = q(ax + nx * s * o0, az + nz * s * o0, yt, 0.92), t2 = q(bx + nx * s * o0, bz + nz * s * o0, yt, 0.92), t3 = q(bx + nx * s * lp, bz + nz * s * lp, yt, 0.92);
             w.quad(t0, t1, t2, t3, 0, 1, 0);
-            const cn = (px, pz, py) => w.vert(px, py, pz, -nx * s, 0, -nz * s, (px + pz) / S, py / S);
+            const l0 = q(ax + nx * s * i0, az + nz * s * i0, yt + 0.004, 1.12), l1 = q(ax + nx * s * lp, az + nz * s * lp, yt + 0.004, 1.12), l2 = q(bx + nx * s * lp, bz + nz * s * lp, yt + 0.004, 1.12), l3 = q(bx + nx * s * i0, bz + nz * s * i0, yt + 0.004, 1.12);
+            w.quad(l0, l1, l2, l3, 0, 1, 0);                                   // bordür taşı (açık şerit)
+            const cn = (px, pz, py) => w.vert(px, py, pz, -nx * s, 0, -nz * s, (px + pz) / S, py / S, 0.7, 0.7, 0.7);
             const c0 = cn(ax + nx * s * i0, az + nz * s * i0, y), c1 = cn(ax + nx * s * i0, az + nz * s * i0, yt), c2 = cn(bx + nx * s * i0, bz + nz * s * i0, yt), c3 = cn(bx + nx * s * i0, bz + nz * s * i0, y);
-            w.quad(c0, c1, c2, c3, -nx * s, 0, -nz * s);
+            w.quad(c0, c1, c2, c3, -nx * s, 0, -nz * s);                       // bordür yüzü (koyu)
           }
         }
       }
@@ -291,11 +314,66 @@ export class GameScene {
       const cc = w.vert(q[0], y1, q[1], nx, 0, nz, u1, v1, col.r, col.g, col.b), d = w.vert(p[0], y1, p[1], nx, 0, nz, u0, v1, col.r, col.g, col.b);
       w.quad(a, bb, cc, d, nx, 0, nz); cum += L;
     }
-    const tile = y1 <= 13 && id % 3 !== 0, g = tile ? c.roofT : c.roofF, rc = (tile ? ROOFS_T : ROOFS_F)[id % 3];
+    const low = y1 <= 13, tile = low && id % 3 !== 0, g = tile ? c.roofT : c.roofF, rc = (tile ? ROOFS_T : ROOFS_F)[id % 3];
     const tri = THREE.ShapeUtils.triangulateShape(P.map(p => new THREE.Vector2(p[0], p[1])), []);
     if (!tri.length) return;
     const base = g.v; for (const p of P) g.vert(p[0], y1 + 0.02, p[1], 0, 1, 0, p[0] / 6, p[1] / 6, rc.r, rc.g, rc.b);
     for (const t of tri) g.tri(base + t[0], base + t[1], base + t[2], 0, 1, 0);
+    const o = n <= 12 ? obbRect(P) : null;
+    if (tile && o && b.area / o.area > 0.78 && (o.v1 - o.v0) >= 4 && (o.u1 - o.u0) >= 4) { this._gable(c, o, y1, rc, col, uo); return; }
+    // düz çatı: korkuluk (parapet) + çatı ekipmanları
+    const par = 0.55, pc = rc.clone().multiplyScalar(0.8);
+    for (let i = 0; i < n; i++) {
+      const p = P[i], q = P[(i + 1) % n], dx = q[0] - p[0], dz = q[1] - p[1], L = Math.hypot(dx, dz); if (L < 0.5) continue;
+      const nx = dz / L, nz = -dx / L, ix = -nx * 0.22, iz = -nz * 0.22, yt = y1 + par;
+      const A = g.vert(p[0], y1, p[1], nx, 0, nz, 0, 0, col.r, col.g, col.b), B = g.vert(q[0], y1, q[1], nx, 0, nz, L / 6, 0, col.r, col.g, col.b), C2 = g.vert(q[0], yt, q[1], nx, 0, nz, L / 6, 0.1, col.r, col.g, col.b), D = g.vert(p[0], yt, p[1], nx, 0, nz, 0, 0.1, col.r, col.g, col.b);
+      g.quad(A, B, C2, D, nx, 0, nz);
+      const T0 = g.vert(p[0], yt, p[1], 0, 1, 0, 0, 0, pc.r, pc.g, pc.b), T1 = g.vert(q[0], yt, q[1], 0, 1, 0, L / 6, 0, pc.r, pc.g, pc.b), T2 = g.vert(q[0] + ix, yt, q[1] + iz, 0, 1, 0, L / 6, 0.1, pc.r, pc.g, pc.b), T3 = g.vert(p[0] + ix, yt, p[1] + iz, 0, 1, 0, 0, 0.1, pc.r, pc.g, pc.b);
+      g.quad(T0, T1, T2, T3, 0, 1, 0);
+      const I0 = g.vert(p[0] + ix, y1, p[1] + iz, -nx, 0, -nz, 0, 0, rc.r * .8, rc.g * .8, rc.b * .8), I1 = g.vert(q[0] + ix, y1, q[1] + iz, -nx, 0, -nz, L / 6, 0, rc.r * .8, rc.g * .8, rc.b * .8), I2 = g.vert(q[0] + ix, yt, q[1] + iz, -nx, 0, -nz, L / 6, 0.1, rc.r * .8, rc.g * .8, rc.b * .8), I3 = g.vert(p[0] + ix, yt, p[1] + iz, -nx, 0, -nz, 0, 0.1, rc.r * .8, rc.g * .8, rc.b * .8);
+      g.quad(I0, I1, I2, I3, -nx, 0, -nz);
+    }
+    if (b.area > 70 && !tile) {
+      const eq = new THREE.Color(0xb9bcc0), r2 = rng(id + 99);
+      if (pipPoly(P, b.cx, b.cz)) { const s = 1.3 + r2() * 0.6; boxBuf(g, b.cx - s, y1, b.cz - s, b.cx + s, y1 + 2.5, b.cz + s, eq); }
+      if (b.area > 160) { const x = b.cx + (r2() - 0.5) * 6, z = b.cz + (r2() - 0.5) * 6; if (pipPoly(P, x, z) && pipPoly(P, x + 1, z + 1)) boxBuf(g, x, y1, z, x + 1.1, y1 + 1.5, z + 1.1, new THREE.Color(0x8a8f95)); }
+    }
+  }
+
+  /** Beşik çatı: dikdörtgene yakın alçak binalar için kiremit, saçak, alın üçgenleri */
+  _gable(c, o, y1, rc, col, uo) {
+    const g = c.roofT, w = c.wall, pt = (u, v) => [o.ux * u + o.vx * v, o.uz * u + o.vz * v], ov = 0.45, vm = (o.v0 + o.v1) / 2;
+    const rh = Math.min(3.2, Math.max(1.2, (o.v1 - o.v0) * 0.3)), ye = y1 - 0.12, yr = y1 + rh, ua = o.u0 - ov, ub = o.u1 + ov;
+    const half = (o.v1 - o.v0) / 2 + ov, al = Math.atan2(rh + 0.12, half), sn = Math.sin(al), cs = Math.cos(al);
+    for (const sd of [-1, 1]) {
+      const ve = sd < 0 ? o.v0 - ov : o.v1 + ov, N = [o.vx * sn * sd, cs, o.vz * sn * sd];
+      const P0 = pt(ua, ve), P1 = pt(ub, ve), P2 = pt(ub, vm), P3 = pt(ua, vm), k = 0.85 + 0.15 * (sd + 1) / 2;
+      const f = (p, y, uu, vv) => g.vert(p[0], y, p[1], N[0], N[1], N[2], uu, vv, rc.r * k, rc.g * k, rc.b * k), L = ub - ua;
+      const a = f(P0, ye, 0, 0), b = f(P1, ye, L / 4, 0), cc = f(P2, yr, L / 4, half / 4), d = f(P3, yr, 0, half / 4);
+      g.quad(a, b, cc, d, N[0], N[1], N[2]);
+    }
+    for (const e of [[o.u0, -1], [o.u1, 1]]) {
+      const nx = o.ux * e[1], nz = o.uz * e[1], A = pt(e[0], o.v0), B = pt(e[0], o.v1), M = pt(e[0], vm);
+      const a = w.vert(A[0], y1, A[1], nx, 0, nz, 0, y1 / 3.2, col.r, col.g, col.b), b = w.vert(B[0], y1, B[1], nx, 0, nz, 0.5, y1 / 3.2, col.r, col.g, col.b), m = w.vert(M[0], yr - 0.1, M[1], nx, 0, nz, 0.25, (y1 + rh) / 3.2, col.r, col.g, col.b);
+      w.tri(a, b, m, nx, 0, nz);
+    }
+  }
+
+  /** Kavşak: yaya geçidi (zebra) + dur çizgisi */
+  _junction(chunk, j) {
+    const m = chunk(j.x, j.z).mark; let rad = 0; for (const a of j.arms) rad = Math.max(rad, a.w / 2);
+    for (const a of j.arms) {
+      if (a.len < 18 || a.cls > 3 || a.w < 5) continue;
+      const y = 0.03 + 0.01 * a.cls + 0.016, d0 = rad + 2.0, sx = a.uz, sz = -a.ux, nxp = -a.uz, nzp = a.ux; // sx,sz: gelen şeridin (sağ) yönü
+      const n = Math.max(3, Math.floor((a.w - 0.8) / 1.0));
+      for (let i = 0; i < n; i++) {
+        const off = -a.w / 2 + 0.7 + i * ((a.w - 1.4) / Math.max(1, n - 1)), cx = j.x + a.ux * d0 + nxp * off, cz = j.z + a.uz * d0 + nzp * off;
+        const p = (du, dv) => m.vert(cx + a.ux * du + nxp * dv, y, cz + a.uz * du + nzp * dv, 0, 1, 0, 0, 0);
+        m.quad(p(0, -0.25), p(3, -0.25), p(3, 0.25), p(0, 0.25), 0, 1, 0);
+      }
+      const ds = d0 + 3.7, p2 = (dv, du) => m.vert(j.x + a.ux * (ds + du) + sx * dv, y, j.z + a.uz * (ds + du) + sz * dv, 0, 1, 0, 0, 0);
+      m.quad(p2(0.15, 0), p2(a.w / 2 - 0.2, 0), p2(a.w / 2 - 0.2, 0.4), p2(0.15, 0.4), 0, 1, 0);
+    }
   }
 
   /** Ağaç ve sokak lambaları (instanced) */

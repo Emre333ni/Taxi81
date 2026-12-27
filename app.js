@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { IL, loadMapData, getDistricts, MapError, buildGraph, largestComponent, buildRoadIndex } from './map.js';
 import { GameScene, SceneError } from './scene.js';
 import { Car } from './car.js';
+import { TrafficSim, TrafficView } from './traffic.js';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -41,12 +42,17 @@ function mapErrorScreen(e, retry) {
   } else showError('Sahne kurulamadı', String(e && e.message || e), e && e.cause ? String(e.cause.message || e.cause) : '', [{ label: 'Tekrar dene', fn: retry, primary: true }, { label: 'Menü', fn: openMenu }]);
 }
 
+function showWarn(t) { const w = $('warn'); w.textContent = t; w.hidden = false; clearTimeout(showWarn._t); showWarn._t = setTimeout(() => { w.hidden = true; }, 20000); }
+$('warn').addEventListener('click', () => { $('warn').hidden = true; });
+
 /* ---------------- Yükleme ekranı / toast / menü ---------------- */
 function setLoad(txt, p, sub) { $('load').classList.add('show'); $('ltxt').textContent = txt; $('lfill').style.width = Math.round((p || 0) * 100) + '%'; $('lsub').textContent = sub || ''; }
 const hideLoad = () => $('load').classList.remove('show');
 let toastT = 0;
 function toast(t, ms = 2300) { const e = $('toast'); e.textContent = t; e.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => e.classList.remove('show'), ms); }
 
+let traffic = null, trafficView = null;
+const MAXCARS = { high: 20, medium: 16, low: 12 };
 let paused = true, game = null, lastPlace = null, scene3d = null, car = null;
 function openMenu() { paused = true; $('bClose').hidden = !game; showProvinces(); $('menu').classList.add('show'); }
 function closeMenu() { $('menu').classList.remove('show'); paused = !game; }
@@ -83,7 +89,7 @@ $('bLoc').addEventListener('click', () => {
     (err) => toast('Konum alınamadı: ' + (err && err.message || 'izin verilmedi')), { timeout: 10000 });
 });
 $('bTod').addEventListener('click', () => { S.tod = (S.tod + 1) % 3; save(); applyTod(); toast(['☀️ Gündüz', '🌇 Akşam', '🌙 Gece'][S.tod], 1200); });
-function applyTod() { if (scene3d) { scene3d.setTimeOfDay(S.tod); if (car) car.setNight(scene3d.lampFactor || 0); } }
+function applyTod() { if (scene3d) { scene3d.setTimeOfDay(S.tod); if (car) car.setNight(scene3d.lampFactor || 0); if (trafficView) trafficView.setNight(scene3d.lampFactor || 0); } }
 
 /* ---------------- Kontroller ---------------- */
 const inp = { l: false, r: false, g: false, b: false, h: false };
@@ -99,6 +105,20 @@ window.addEventListener('keyup', (e) => { const k = KM[e.key]; if (k) inp[k] = f
 document.addEventListener('visibilitychange', () => { if (document.hidden) { for (const k in inp) inp[k] = false; save(); } });
 window.addEventListener('pagehide', save);
 $('bReset').addEventListener('click', () => { if (game) resetCar(); });
+
+/* ---------------- Korna ---------------- */
+let AC = null;
+function beep(f = 410, d = 0.4) {
+  try { AC = AC || new (window.AudioContext || window.webkitAudioContext)(); const o = AC.createOscillator(), o2 = AC.createOscillator(), g = AC.createGain(), t = AC.currentTime; o.type = o2.type = 'square'; o.frequency.value = f; o2.frequency.value = f * 1.26; g.gain.setValueAtTime(0.12, t); g.gain.exponentialRampToValueAtTime(0.001, t + d); o.connect(g); o2.connect(g); g.connect(AC.destination); o.start(t); o2.start(t); o.stop(t + d); o2.stop(t + d); } catch (_) { /* ses yoksa sessiz */ }
+}
+function honk() { if (!game) return; beep(); const c = car.phys; game.traffic.horn(c.x, c.z); }
+$('bK').addEventListener('pointerdown', (e) => { e.preventDefault(); honk(); });
+window.addEventListener('keydown', (e) => { if ((e.key === 'k' || e.key === 'K') && e.target.tagName !== 'INPUT') honk(); });
+function onTrafficHit(e) {
+  const c = car.phys; if (!c.collide(c.x + e.push[0], c.z + e.push[1])) { c.x += e.push[0]; c.z += e.push[1]; }
+  c.wx *= 0.6; c.wz *= 0.6;
+  if (e.severity > 2.5) { S.money = Math.max(0, S.money - 25); if (game.job && game.job.phase === 'ride') game.job.crash++; toast('🚗 Trafiğe çarptın! −₺25', 1500); save(); } else toast('Hafif temas', 900);
+}
 
 /* ---------------- Dünya kurulumu ---------------- */
 async function startPlace(place) {
@@ -124,9 +144,14 @@ function setupGame(place, data) {
   game = { place, data, graph, comp, roadIdx, bIndex, paths, job: null, callT: 1.5, start: null, radius: data.stats.roadRadius + 60 };
   let best = comp[0], bd = 1e18; for (const i of comp) { const n = graph[i], d = n.x * n.x + n.z * n.z; if (n.adj.length >= 2 && d < bd) { bd = d; best = i; } }
   game.start = graph[best];
+  if (trafficView) { trafficView.dispose(); trafficView = null; }
+  traffic = new TrafficSim(graph, comp, { max: MAXCARS[S.q] || 16 }); game.traffic = traffic;
   car.phys.collide = (x, z) => !!bIndex.hit(x, z);
   car.phys.onCrash = (k) => { toast('💥 Çarptın!', 1100); if (game && game.job && game.job.phase === 'ride') game.job.crash++; };
   resetCar(); applyTod();
+  traffic.fill({ x: car.phys.x, z: car.phys.z, h: car.phys.h });
+  trafficView = new TrafficView(scene3d, traffic); trafficView.setNight(scene3d.lampFactor || 0);
+  trafficView.loadTemplate().catch(() => { /* şablon yoksa hafif yedek araç kalır */ });
   const rec = S.places[place.plate]; if (place.plate && !rec) S.places[place.plate] = { r: 0, e: 0 }; save();
 }
 function resetCar() {
@@ -214,6 +239,8 @@ function minimap() {
   mx.save(); mx.beginPath(); mx.arc(R, R, R - 1, 0, 6.2832); mx.clip(); mx.fillStyle = 'rgba(16,21,31,.86)'; mx.fillRect(0, 0, 120, 120);
   mx.translate(R, R); mx.rotate(-Math.PI / 2 - c.h); mx.scale(s, s); mx.translate(-c.x, -c.z); mx.lineCap = mx.lineJoin = 'round';
   for (let k = 0; k < 6; k++) { mx.strokeStyle = k >= 3 ? '#f5c518' : k >= 1 ? '#aab4c8' : '#6f7b93'; mx.lineWidth = Math.max(g.data.roads.length ? [6.5, 7.5, 9, 11, 13, 15][k] * 1.1 : 6, 2.2 / s); mx.stroke(g.paths[k]); }
+  mx.fillStyle = '#9fb4d6';
+  for (const t of g.traffic.cars) { if (!t.active || Math.abs(t.x - c.x) > 300 || Math.abs(t.z - c.z) > 300) continue; mx.save(); mx.translate(t.x, t.z); mx.rotate(t.h); mx.beginPath(); mx.moveTo(7 / s, 0); mx.lineTo(-5 / s, 3.6 / s); mx.lineTo(-5 / s, -3.6 / s); mx.closePath(); mx.fill(); mx.restore(); }
   for (const f of g.data.fuel) { mx.fillStyle = '#22c55e'; mx.beginPath(); mx.arc(f.x, f.z, 4 / s, 0, 6.2832); mx.fill(); }
   mx.restore();
   const j = g.job; if (j) {
@@ -222,6 +249,8 @@ function minimap() {
   }
   mx.fillStyle = '#fff'; mx.beginPath(); mx.moveTo(R, R - 8); mx.lineTo(R + 6, R + 7); mx.lineTo(R, R + 3); mx.lineTo(R - 6, R + 7); mx.closePath(); mx.fill();
   mx.strokeStyle = 'rgba(255,255,255,.35)'; mx.lineWidth = 2; mx.beginPath(); mx.arc(R, R, R - 1, 0, 6.2832); mx.stroke();
+  // kuzey işareti: 3B yönle aynı dönüş (kuzey = -z). Başlangıç açısı/yön 3B kameradaki ile birebir aynı.
+  { const ph = -Math.PI / 2 - c.h, nxs = Math.sin(ph), nys = -Math.cos(ph); mx.fillStyle = '#ff5a5a'; mx.font = 'bold 12px sans-serif'; mx.textAlign = 'center'; mx.textBaseline = 'middle'; mx.fillText('K', R + nxs * (R - 9), R + nys * (R - 9)); }
 }
 
 /* ---------------- Döngü ---------------- */
@@ -234,6 +263,8 @@ function frame(ts) {
       const c = car.phys;
       car.update(dt, { steer: (inp.r ? 1 : 0) - (inp.l ? 1 : 0), throttle: inp.g ? 1 : 0, brake: inp.b ? 1 : 0, hand: inp.h });
       const d = Math.hypot(c.x, c.z); if (d > game.radius) { c.x *= game.radius / d; c.z *= game.radius / d; c.wx *= 0.5; c.wz *= 0.5; toast('Harita sınırı, geri dön', 1200); }
+      const evs = game.traffic.update(dt, { x: c.x, z: c.z, h: c.h, vf: c.vf, speed: c.speed }); for (const e of evs) onTrafficHit(e);
+      trafficView.sync(dt);
       updateJob(dt); updateMarkers(ts / 1000); hud(); if (++frameN % 3 === 0) minimap();
       scene3d.chase(c.x, c.z, c.h, c.speed, dt); scene3d.update(dt, c.x, c.z);
     }
@@ -247,7 +278,8 @@ async function boot() {
     scene3d = new GameScene($('stage'), { quality: S.q, onError: (e) => showError('Grafik hatası', e.message, '', [{ label: 'Yenile', fn: () => location.reload(), primary: true }]) });
     car = new Car(scene3d.scene); scene3d.setTimeOfDay(S.tod); car.setNight(scene3d.lampFactor || 0);
     $('hud').hidden = false;
-    car.loadModel().then(r => { if (r.source === 'fallback') console.info('GLB yok/yüklenemedi, yedek model: ' + r.error); }).catch(() => {});
+    const yaw = (parseFloat(new URLSearchParams(location.search).get('yaw')) || 0) * Math.PI / 180;
+    car.loadModel(undefined, { yaw }).then(r => { if (r.source === 'fallback') showWarn('⚠️ Araç modeli yüklenemedi, yedek model kullanılıyor.\n' + (r.tried || []).map(t => t.url + ' → ' + t.error).join('\n')); else toast('🚕 Araç modeli yüklendi', 1200); }).catch((e) => showWarn('⚠️ Araç modeli hatası: ' + (e && e.message || e)));
     window.__taksi = { scene3d, car, get game() { return game; } };
   } catch (e) {
     showError('3B sahne başlatılamadı', String(e && e.message || e), e && e.cause ? String(e.cause.message || e.cause) : '', [{ label: 'Tekrar dene', fn: () => location.reload(), primary: true }]);

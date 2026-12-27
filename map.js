@@ -13,7 +13,7 @@ export const OVERPASS_MIRRORS = [
 const HIGHWAY = {
   motorway:5, motorway_link:5, trunk:4, trunk_link:4, primary:3, primary_link:3,
   secondary:2, secondary_link:2, tertiary:1, tertiary_link:1,
-  unclassified:0, residential:0, living_street:0,
+  unclassified:0, residential:0, living_street:0, service:0,
 };
 export const ROAD_WIDTH = [6.5, 7.5, 9, 11, 13, 15];
 export const ROAD_SPEED = [8, 10, 12, 14, 18, 22]; // m/s trafik hızı
@@ -129,6 +129,7 @@ function parseRoads(els, proj) {
     const t = el.tags || {};
     if (el.type === 'way' && t.highway && el.geometry) {
       const cls = HIGHWAY[t.highway]; if (cls === undefined) continue;
+      if (t.highway === 'service' && /^(driveway|parking_aisle|drive-through|emergency_access)$/.test(t.service || '')) continue;
       if (t.area === 'yes') continue;
       const pts = [], ids = [];
       el.geometry.forEach((g, i) => { if (g) { pts.push(proj.toLocal(g.lat, g.lon)); ids.push(el.nodes ? el.nodes[i] : null); } });
@@ -138,7 +139,7 @@ function parseRoads(els, proj) {
         id: el.id, cls, pts, ids, name: t.name || t['name:tr'] || '',
         oneway: t.oneway === 'yes' || t.oneway === '1' || t.junction === 'roundabout',
         lanes: parseInt(t.lanes, 10) || 0, tunnel: !!tunnel, bridge: !!bridge,
-        width: ROAD_WIDTH[cls],
+        width: t.highway === 'service' ? 4.6 : ROAD_WIDTH[cls],
       });
     } else if (t.amenity === 'fuel') {
       const la = el.lat ?? el.center?.lat, lo = el.lon ?? el.center?.lon;
@@ -162,7 +163,7 @@ function parseBuildings(els, proj) {
     if (area < 0) { pts.reverse(); area = -area; }   // her zaman (x,z) düzleminde saat yönünün tersi
     let h = parseFloat(t.height); const lv = parseFloat(t['building:levels']);
     let est = false;
-    if (!(h > 0)) { if (lv > 0) h = lv * 3.1 + 1; else { h = (2 + (Math.abs(el.id | 0) % 4)) * 3.1 + 1; est = true; } }
+    if (!(h > 0)) { if (lv > 0) h = lv * 3.1 + 1; else { const fl = 1 + (Math.abs(el.id | 0) % 5) + (area > 250 ? 1 : 0) + (area > 600 ? 2 : 0) + (area > 1500 ? 2 : 0); h = fl * 3.1 + 1; est = true; } }
     const minH = parseFloat(t.min_height) || 0;
     let cx = 0, cz = 0; for (const p of pts) { cx += p[0]; cz += p[1]; } cx /= pts.length; cz /= pts.length;
     out.push({ id: el.id, pts, area, cx, cz, height: Math.min(Math.max(h, 3), 120), minHeight: minH, estimated: est, kind: t.building, levels: lv > 0 ? lv : 0, roofColor: t['roof:colour'] || '', wallColor: t['building:colour'] || '' });
@@ -263,4 +264,22 @@ export function largestComponent(nodes) {
     if (cur.length > best.length) best = cur; id++;
   }
   return best;
+}
+
+/** Kavşaklar: 3+ kolun buluştuğu düğümler. arms: kavşaktan DIŞARI bakan birim yön (ux,uz), kol uzunluğu, yol genişliği/sınıfı */
+export function buildJunctions(roads) {
+  const map = new Map();
+  for (const r of roads) {
+    if (r.tunnel) continue;
+    for (let i = 0; i < r.pts.length; i++) {
+      const id = r.ids[i]; if (id == null) continue;
+      let j = map.get(id); if (!j) map.set(id, j = { x: r.pts[i][0], z: r.pts[i][1], arms: [] });
+      for (const k of [i - 1, i + 1]) {
+        if (k < 0 || k >= r.pts.length) continue;
+        const dx = r.pts[k][0] - r.pts[i][0], dz = r.pts[k][1] - r.pts[i][1], L = Math.hypot(dx, dz); if (L < 1) continue;
+        j.arms.push({ ux: dx / L, uz: dz / L, len: L, w: r.width, cls: r.cls, oneway: r.oneway });
+      }
+    }
+  }
+  return [...map.values()].filter(j => j.arms.length >= 3);
 }
